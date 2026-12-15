@@ -2,15 +2,21 @@
 import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
-import helmet from 'helmet';
+import helmetModule from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import nodemailer from 'nodemailer';
 import crypto from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import OpenAI from 'openai';
+import OpenAIModule from 'openai';
 import * as XLSX from 'xlsx';
+
+const helmet: any =
+  (helmetModule as any).default ?? helmetModule;
+
+const OpenAI: any =
+  (OpenAIModule as any).default ?? OpenAIModule;
 
 const app = express();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
