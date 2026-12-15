@@ -767,7 +767,7 @@ function normalizeAIQuestion(
   const finalOptions = options.slice(0, 4);
 
   const uniqueOptions = new Set(
-    finalOptions.map(option => option.toLowerCase())
+  finalOptions.map((option: string) => option.toLowerCase())
   );
 
   if (uniqueOptions.size !== 4) return null;
@@ -1547,7 +1547,7 @@ app.post('/api/student/sessions/:id/submit', auth('student'), asyncRoute(async (
 
     const result = await submitSession(
       client,
-      req.params.id,
+     String(req.params.id),
       reason
     );
 
