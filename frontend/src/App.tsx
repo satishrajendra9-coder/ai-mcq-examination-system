@@ -371,6 +371,32 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, [active?.session?.id]);
 
+  // Attach the camera stream after React has rendered the live exam screen.
+  // Previously videoRef.current was null when getUserMedia() resolved because
+  // the video element is only rendered once active exam data is set.
+  useEffect(() => {
+    const video = videoRef.current;
+    const stream = streamRef.current;
+
+    if (!active || !video || !stream) return;
+
+    video.srcObject = stream;
+
+    const playPromise = video.play();
+    if (playPromise) {
+      playPromise.catch((error) => {
+        console.error('Unable to start camera preview:', error);
+        setMessage('Camera is connected, but the preview could not start. Please reload and check camera permissions.');
+      });
+    }
+
+    return () => {
+      if (video.srcObject === stream) {
+        video.srcObject = null;
+      }
+    };
+  }, [active?.session?.id]);
+
   // =================================================
   // STUDENT REGISTRATION
   // =================================================
@@ -842,6 +868,16 @@ export default function App() {
         throw new Error('This examination has ended. Starting is no longer allowed.');
       }
 
+      // Fullscreen must be requested directly during the Start button click,
+      // before the first await, otherwise the browser may reject it.
+      if (!document.fullscreenElement) {
+        if (!document.documentElement.requestFullscreen) {
+          throw new Error('This browser does not support full-screen mode.');
+        }
+
+        await document.documentElement.requestFullscreen();
+      }
+
       const r = await request(
         `/student/exams/${exam.id}/start`,
         token,
@@ -859,11 +895,9 @@ export default function App() {
           audio: false
         });
 
+        // Keep the stream in a ref. The exam video element is rendered
+        // only after setActive(data), so it is attached in the effect below.
         streamRef.current = stream;
-
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
 
         stream.getVideoTracks().forEach(t =>
           t.addEventListener('ended', () =>
@@ -871,8 +905,6 @@ export default function App() {
           )
         );
       }
-
-      await document.documentElement.requestFullscreen().catch(() => {});
 
       setActive(data);
 
