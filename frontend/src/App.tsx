@@ -868,14 +868,33 @@ export default function App() {
         throw new Error('This examination has ended. Starting is no longer allowed.');
       }
 
-      // Fullscreen must be requested directly during the Start button click,
-      // before the first await, otherwise the browser may reject it.
+      // Request fullscreen immediately from the Start Exam click.
+      // navigationUI: 'hide' asks supported browsers to hide browser UI.
+      // This is a hint; Android Chrome may still show some browser controls.
       if (!document.fullscreenElement) {
-        if (!document.documentElement.requestFullscreen) {
-          throw new Error('This browser does not support full-screen mode.');
+        const examElement = document.documentElement;
+
+        if (typeof examElement.requestFullscreen !== 'function') {
+          throw new Error(
+            'Fullscreen is not supported by this browser. Please use the latest Chrome browser.'
+          );
         }
 
-        await document.documentElement.requestFullscreen();
+        try {
+          await examElement.requestFullscreen({ navigationUI: 'hide' });
+        } catch (fullscreenError) {
+          console.error('Fullscreen request failed:', fullscreenError);
+          throw new Error(
+            'Unable to enter fullscreen mode. Please check browser support and try again.'
+          );
+        }
+
+        // Verify that fullscreen actually became active.
+        if (!document.fullscreenElement) {
+          throw new Error(
+            'The browser did not enter fullscreen mode. Please try again.'
+          );
+        }
       }
 
       const r = await request(
