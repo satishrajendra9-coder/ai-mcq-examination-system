@@ -590,9 +590,31 @@ app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
 }));
 
 app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, res) => {
+  const body = z.object({
+    isPublished: z.boolean(),
+    startsAt: z.string().datetime().optional(),
+    endsAt: z.string().datetime().optional()
+  }).refine(
+    value => (value.startsAt === undefined) === (value.endsAt === undefined),
+    { message: 'Provide both the new start and end date/time.' }
+  ).parse(req.body);
+
+  if (body.startsAt && body.endsAt) {
+    if (new Date(body.endsAt).getTime() <= new Date(body.startsAt).getTime()) {
+      return res.status(400).json({
+        error: 'Examination end date/time must be later than start date/time.'
+      });
+    }
+  }
+
   const r = await pool.query(
-    'UPDATE examinations SET is_published=$2 WHERE id=$1 RETURNING *',
-    [req.params.id, !!req.body.isPublished]
+    `UPDATE examinations
+     SET is_published=$2,
+         starts_at=COALESCE($3::timestamptz, starts_at),
+         ends_at=COALESCE($4::timestamptz, ends_at)
+     WHERE id=$1
+     RETURNING *`,
+    [req.params.id, body.isPublished, body.startsAt || null, body.endsAt || null]
   );
 
   if (!r.rowCount) {
@@ -601,7 +623,12 @@ app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, 
     });
   }
 
-  res.json(r.rows[0]);
+  res.json({
+    message: body.isPublished
+      ? (body.startsAt ? 'Examination republished with the new schedule.' : 'Examination published successfully.')
+      : 'Examination unpublished.',
+    exam: r.rows[0]
+  });
 }));
 
 // =====================================================

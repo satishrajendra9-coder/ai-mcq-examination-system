@@ -34,6 +34,13 @@ type Exam = {
   is_published?: boolean;
 };
 
+function toDateTimeLocal(value: string): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return localDate.toISOString().slice(0, 16);
+}
+
 type ExamScheduleStatus =
   | 'upcoming'
   | 'available'
@@ -1186,13 +1193,51 @@ export default function App() {
     }
   }
 
-  async function publishExam(id: string, isPublished: boolean) {
+  async function publishExam(
+    id: string,
+    isPublished: boolean,
+    startsAt?: string,
+    endsAt?: string
+  ) {
     try {
+      const payload: {
+        isPublished: boolean;
+        startsAt?: string;
+        endsAt?: string;
+      } = { isPublished };
+
+      if (startsAt !== undefined || endsAt !== undefined) {
+        if (!startsAt || !endsAt) {
+          throw new Error('Please provide both the new start and end date/time.');
+        }
+
+        const startDate = new Date(startsAt);
+        const endDate = new Date(endsAt);
+
+        if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) {
+          throw new Error('Please enter valid examination start and end date/time.');
+        }
+
+        if (endDate.getTime() <= startDate.getTime()) {
+          throw new Error('Exam end date/time must be later than the start date/time.');
+        }
+
+        payload.startsAt = startDate.toISOString();
+        payload.endsAt = endDate.toISOString();
+      }
+
       await request(`/admin/exams/${id}/publish`, token, {
         method: 'PATCH',
-        body: JSON.stringify({ isPublished })
+        body: JSON.stringify(payload)
       });
 
+      setMessage(
+        isPublished && startsAt
+          ? 'Examination republished with the new schedule.'
+          : isPublished
+            ? 'Examination published successfully.'
+            : 'Examination unpublished.'
+      );
       await loadExams();
 
     } catch (e: any) {
@@ -2630,9 +2675,25 @@ function ExamList({
   exams: Exam[];
   isAdmin: boolean;
   now: number;
-  onPublish: (id: string, p: boolean) => void;
+  onPublish: (id: string, isPublished: boolean, startsAt?: string, endsAt?: string) => void;
   onStart: (e: Exam) => void;
 }) {
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
+  const [newStartsAt, setNewStartsAt] = useState('');
+  const [newEndsAt, setNewEndsAt] = useState('');
+
+  function openRepublish(exam: Exam) {
+    setEditingScheduleId(exam.id);
+    setNewStartsAt(toDateTimeLocal(exam.starts_at));
+    setNewEndsAt(toDateTimeLocal(exam.ends_at));
+  }
+
+  function submitRepublish(event: React.FormEvent, examId: string) {
+    event.preventDefault();
+    onPublish(examId, true, newStartsAt, newEndsAt);
+    setEditingScheduleId(null);
+  }
+
   return (
     <section className="panel">
       <div className="panel-heading">
@@ -2679,12 +2740,32 @@ function ExamList({
                       {e.is_published ? 'Published' : 'Draft'}
                     </span>
 
-                    <button
-                      className="secondary"
-                      onClick={() => onPublish(e.id, !e.is_published)}
-                    >
-                      {e.is_published ? 'Unpublish' : 'Publish'}
-                    </button>
+                    {e.is_published ? (
+                      <>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => openRepublish(e)}
+                        >
+                          Republish / Change schedule
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => onPublish(e.id, false)}
+                        >
+                          Unpublish
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => onPublish(e.id, true)}
+                      >
+                        Publish
+                      </button>
+                    )}
                   </>
                 ) : e.session_status === 'submitted' ? (
                   <span className="status-pill">Submitted</span>
@@ -2713,6 +2794,52 @@ function ExamList({
                   </button>
                 )}
               </div>
+
+              {isAdmin && editingScheduleId === e.id && (
+                <form
+                  className="form-grid"
+                  style={{ gridColumn: '1 / -1', marginTop: '1rem' }}
+                  onSubmit={event => submitRepublish(event, e.id)}
+                >
+                  <h3 className="wide">Republish examination with a new schedule</h3>
+
+                  <label>
+                    New start date/time
+                    <input
+                      type="datetime-local"
+                      required
+                      value={newStartsAt}
+                      onChange={event => setNewStartsAt(event.target.value)}
+                    />
+                  </label>
+
+                  <label>
+                    New end date/time
+                    <input
+                      type="datetime-local"
+                      required
+                      value={newEndsAt}
+                      onChange={event => setNewEndsAt(event.target.value)}
+                    />
+                  </label>
+
+                  <div className="wide" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <button type="submit" className="primary">
+                      Confirm Republish
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => setEditingScheduleId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <p className="muted wide">
+                    Republishing creates a new exam attempt window. Previous submitted attempts remain preserved.
+                  </p>
+                </form>
+              )}
             </article>
           );
         })}
