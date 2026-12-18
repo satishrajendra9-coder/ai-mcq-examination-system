@@ -925,9 +925,60 @@ export default function App() {
 
     setMessage('');
 
-    // This function is called directly by the student's Continue button.
-    // Request fullscreen before any network await to preserve the user gesture.
-    if (!document.fullscreenElement) {
+    const data = pendingExamData;
+
+    if (!data) {
+      setMessage('Exam session was not prepared. Please start again.');
+      return;
+    }
+
+    // Fullscreen that was active before the student's authorized exam entry
+    // is a violation. Record it against the prepared session before activating
+    // the exam UI. The backend applies the configured limit and auto-submit rule.
+    if (document.fullscreenElement) {
+      try {
+        const violationResponse = await request(
+          `/student/sessions/${data.session.id}/violations`,
+          token,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              type: 'Fullscreen Already Active',
+              details: 'Browser fullscreen was already active before the student used Continue to Exam.'
+            })
+          }
+        );
+
+        const violationData = await violationResponse.json();
+
+        setMessage('Proctoring event recorded: Fullscreen Already Active');
+
+        if (violationData.submitted) {
+          stopCamera();
+          setPendingExam(null);
+          setPendingExamData(null);
+
+          if (document.fullscreenElement) {
+            await document.exitFullscreen().catch(() => {});
+          }
+
+          await loadExams();
+          await loadResults().catch(() => {});
+          setMessage('Examination automatically submitted: Fullscreen Already Active.');
+          return;
+        }
+      } catch (error: any) {
+        console.error('Unable to record pre-existing fullscreen violation:', error);
+        setMessage(
+          error.message ||
+          'Unable to record the fullscreen violation. The examination has not started. Please try again.'
+        );
+        return;
+      }
+    } else {
+      // This function is called directly by the student's Continue button.
+      // Keep the fullscreen request before any network await to preserve the
+      // browser's user-activation requirement, especially on Android Chrome.
       const examElement = document.documentElement;
 
       if (!document.fullscreenEnabled || typeof examElement.requestFullscreen !== 'function') {
@@ -966,12 +1017,6 @@ export default function App() {
     }
 
     try {
-      const data = pendingExamData;
-
-      if (!data) {
-        throw new Error('Exam session was not prepared. Please start again.');
-      }
-
       // The camera was already requested before fullscreen. If proctoring is
       // enabled but no stream exists, fail safely instead of starting unproctored.
       if (data.exam.proctoringEnabled && !streamRef.current) {
