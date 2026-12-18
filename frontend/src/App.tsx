@@ -907,7 +907,7 @@ export default function App() {
         }
 
         console.info('Exam fullscreen activated:', {
-          element: document.fullscreenElement.tagName,
+          fullscreenActive: Boolean(document.fullscreenElement),
           fullscreenEnabled: document.fullscreenEnabled,
           userAgent: navigator.userAgent
         });
