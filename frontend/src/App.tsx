@@ -201,6 +201,10 @@ export default function App() {
   });
 
   const [active, setActive] = useState<any>(null);
+  // Holds the selected exam while camera permission is completed, before
+  // the student makes a second tap to enter fullscreen.
+  const [pendingExam, setPendingExam] = useState<Exam | null>(null);
+  const [pendingExamData, setPendingExamData] = useState<any>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [remaining, setRemaining] = useState(0);
 
@@ -378,7 +382,7 @@ export default function App() {
     const video = videoRef.current;
     const stream = streamRef.current;
 
-    if (!active || !video || !stream) return;
+    if ((!active && !pendingExam) || !video || !stream) return;
 
     video.srcObject = stream;
 
@@ -395,7 +399,7 @@ export default function App() {
         video.srcObject = null;
       }
     };
-  }, [active?.session?.id]);
+  }, [active?.session?.id, pendingExam?.id]);
 
   // =================================================
   // STUDENT REGISTRATION
@@ -851,7 +855,7 @@ export default function App() {
         throw new Error('This examination has not been published yet.');
       }
 
-      // Recheck schedule at the moment the student clicks Start.
+      // Recheck schedule when the student selects the examination.
       const scheduleStatus = getExamScheduleStatus(exam, Date.now());
 
       if (scheduleStatus === 'invalid') {
@@ -868,51 +872,9 @@ export default function App() {
         throw new Error('This examination has ended. Starting is no longer allowed.');
       }
 
-      // Request fullscreen directly from the Start Exam click, before any
-      // network or camera await. This is the most compatible approach for
-      // desktop browsers and Android Chrome.
-      if (!document.fullscreenElement) {
-        const examElement = document.documentElement;
-
-        if (!document.fullscreenEnabled || typeof examElement.requestFullscreen !== 'function') {
-          throw new Error(
-            'Fullscreen is unavailable in this browser or page context. Open the exam over HTTPS in the latest Chrome browser and try again.'
-          );
-        }
-
-        try {
-          // First ask browsers that support the option to minimize browser UI.
-          try {
-            await examElement.requestFullscreen({ navigationUI: 'hide' });
-          } catch (optionsError) {
-            // Compatibility fallback for browsers that reject the options object.
-            console.warn(
-              'Fullscreen options were rejected; retrying standard fullscreen.',
-              optionsError
-            );
-            await examElement.requestFullscreen();
-          }
-        } catch (fullscreenError) {
-          console.error('Fullscreen request failed:', fullscreenError);
-          throw new Error(
-            'The browser refused fullscreen mode. Tap Start Exam again and allow fullscreen if prompted.'
-          );
-        }
-
-        // Do not start the exam unless the browser confirms fullscreen mode.
-        if (!document.fullscreenElement) {
-          throw new Error(
-            'Fullscreen was not activated. Please retry using the latest Chrome browser.'
-          );
-        }
-
-        console.info('Exam fullscreen activated:', {
-          fullscreenActive: Boolean(document.fullscreenElement),
-          fullscreenEnabled: document.fullscreenEnabled,
-          userAgent: navigator.userAgent
-        });
-      }
-
+      // Create/retrieve the server exam session first, as in the original
+      // flow. Then request the camera before fullscreen so Android Chrome's
+      // permission prompt cannot interrupt an active fullscreen session.
       const r = await request(
         `/student/exams/${exam.id}/start`,
         token,
@@ -930,8 +892,6 @@ export default function App() {
           audio: false
         });
 
-        // Keep the stream in a ref. The exam video element is rendered
-        // only after setActive(data), so it is attached in the effect below.
         streamRef.current = stream;
 
         stream.getVideoTracks().forEach(t =>
@@ -941,14 +901,90 @@ export default function App() {
         );
       }
 
+      setPendingExamData(data);
+      setPendingExam(exam);
+      setMessage(
+        data.exam.proctoringEnabled
+          ? 'Camera is ready. Review the preview, then tap Continue to Exam.'
+          : 'Ready to begin. Tap Continue to Exam.'
+      );
+
+    } catch (e: any) {
+      stopCamera();
+      setPendingExam(null);
+      setPendingExamData(null);
+      setMessage(
+        e.message ||
+        'Unable to prepare the examination. Please check camera permission and try again.'
+      );
+    }
+  }
+
+  async function continueToExam() {
+    if (!pendingExam) return;
+
+    setMessage('');
+
+    // This function is called directly by the student's Continue button.
+    // Request fullscreen before any network await to preserve the user gesture.
+    if (!document.fullscreenElement) {
+      const examElement = document.documentElement;
+
+      if (!document.fullscreenEnabled || typeof examElement.requestFullscreen !== 'function') {
+        setMessage(
+          'Fullscreen is unavailable. Open the exam over HTTPS in the latest Chrome browser and try again.'
+        );
+        stopCamera();
+        setPendingExam(null);
+        setPendingExamData(null);
+        return;
+      }
+
+      try {
+        try {
+          await examElement.requestFullscreen({ navigationUI: 'hide' });
+        } catch (optionsError) {
+          console.warn('Fullscreen options were rejected; retrying standard fullscreen.', optionsError);
+          await examElement.requestFullscreen();
+        }
+      } catch (fullscreenError) {
+        console.error('Fullscreen request failed:', fullscreenError);
+        stopCamera();
+        setPendingExam(null);
+        setPendingExamData(null);
+        setMessage('The browser could not enter fullscreen. Please select Start Exam and try again.');
+        return;
+      }
+
+      if (!document.fullscreenElement) {
+        stopCamera();
+        setPendingExam(null);
+        setPendingExamData(null);
+        setMessage('Fullscreen was not activated. Please try again in the latest Chrome browser.');
+        return;
+      }
+    }
+
+    try {
+      const data = pendingExamData;
+
+      if (!data) {
+        throw new Error('Exam session was not prepared. Please start again.');
+      }
+
+      // The camera was already requested before fullscreen. If proctoring is
+      // enabled but no stream exists, fail safely instead of starting unproctored.
+      if (data.exam.proctoringEnabled && !streamRef.current) {
+        throw new Error('Camera is not active. Please restart the exam and allow camera access.');
+      }
+
       setActive(data);
+      setPendingExam(null);
+      setPendingExamData(null);
 
       setAnswers(
         Object.fromEntries(
-          data.answers.map((a: any) => [
-            a.question_id,
-            a.selected_option
-          ])
+          data.answers.map((a: any) => [a.question_id, a.selected_option])
         )
       );
 
@@ -959,12 +995,13 @@ export default function App() {
       }
 
     } catch (e: any) {
-      setMessage(
-        e.message ||
-        'Unable to start exam. Check camera permission and full-screen support.'
-      );
-
       stopCamera();
+      setPendingExam(null);
+      setPendingExamData(null);
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setMessage(e.message || 'Unable to start the examination. Please try again.');
     }
   }
 
@@ -1587,6 +1624,56 @@ export default function App() {
             </p>
           </aside>
         </div>
+      </main>
+    );
+  }
+
+  // =================================================
+  // CAMERA READY / WAITING FOR SECOND USER TAP
+  // =================================================
+
+  if (pendingExam) {
+    return (
+      <main className="exam-shell">
+        <section className="panel" style={{ maxWidth: '640px', margin: '8vh auto', padding: '2rem' }}>
+          <p className="eyebrow">EXAMINATION SETUP</p>
+          <h2>{pendingExam.title}</h2>
+          <p className="muted">
+            {streamRef.current
+              ? 'Camera is active. Check the preview, then continue to the examination.'
+              : 'Camera proctoring is not required for this examination. You can continue.'}
+          </p>
+
+          {streamRef.current && (
+            <div className="camera-box" style={{ maxWidth: '360px', margin: '1rem auto' }}>
+              <video ref={videoRef} autoPlay muted playsInline />
+              <small>Camera preview</small>
+            </div>
+          )}
+
+          <p className="tiny">
+            Tap Continue to Exam to enter fullscreen. The examination timer starts
+            only after the server successfully starts your session.
+          </p>
+
+          <button type="button" className="primary" onClick={continueToExam}>
+            Continue to Exam
+          </button>
+
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              stopCamera();
+              setPendingExam(null);
+              setPendingExamData(null);
+              setMessage('Exam preparation cancelled.');
+            }}
+            style={{ marginLeft: '0.75rem' }}
+          >
+            Cancel
+          </button>
+        </section>
       </main>
     );
   }
