@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState } from 'react';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
@@ -63,6 +64,10 @@ type GeneratedQuestion = {
   topic: string;
 };
 
+// =====================================================
+// EXAM SCHEDULE VALIDATION
+// =====================================================
+
 function getExamScheduleStatus(
   exam: Exam,
   now: number = Date.now()
@@ -78,11 +83,20 @@ function getExamScheduleStatus(
     return 'invalid';
   }
 
-  if (now < start) return 'upcoming';
-  if (now >= end) return 'ended';
+  if (now < start) {
+    return 'upcoming';
+  }
+
+  if (now >= end) {
+    return 'ended';
+  }
 
   return 'available';
 }
+
+// =====================================================
+// API REQUEST HELPER
+// =====================================================
 
 async function request(
   path: string,
@@ -177,6 +191,7 @@ export default function App() {
   const [results, setResults] = useState<any[]>([]);
   const [tab, setTab] = useState('dashboard');
 
+  // Live clock for exam schedule validation.
   const [clockNow, setClockNow] = useState(Date.now());
 
   const [authMode, setAuthMode] = useState<
@@ -193,15 +208,10 @@ export default function App() {
   });
 
   const [active, setActive] = useState<any>(null);
-
-  // Fullscreen warning and restoration states.
-  const [fullscreenExited, setFullscreenExited] = useState(false);
-  const [restoringFullscreen, setRestoringFullscreen] = useState(false);
-
-  // Exam setup before the student enters fullscreen.
+  // Holds the selected exam while camera permission is completed, before
+  // the student makes a second tap to enter fullscreen.
   const [pendingExam, setPendingExam] = useState<Exam | null>(null);
   const [pendingExamData, setPendingExamData] = useState<any>(null);
-
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [remaining, setRemaining] = useState(0);
 
@@ -265,18 +275,12 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const captureRef = useRef<number | undefined>(undefined);
-
   const violationLock = useRef(false);
   const submissionLock = useRef(false);
 
-  // Prevent fullscreen exit during intentional exam completion
-  // from being recorded as another violation.
-  const finishingRef = useRef(false);
-
   const isAdmin = user?.role === 'admin';
 
-  const [qIndex, setQIndex] = useState(0);
-
+  // Update the clock every second so exam buttons change automatically.
   useEffect(() => {
     const timer = window.setInterval(() => {
       setClockNow(Date.now());
@@ -295,9 +299,6 @@ export default function App() {
   }
 
   function logout() {
-    finishingRef.current = true;
-    setFullscreenExited(false);
-
     stopCamera();
 
     localStorage.removeItem('token');
@@ -306,15 +307,9 @@ export default function App() {
     setToken(null);
     setUser(null);
     setActive(null);
-    setPendingExam(null);
-    setPendingExamData(null);
     setTab('dashboard');
     setAuthMode('student');
     setOtpSent(false);
-
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    }
   }
 
   async function loadExams() {
@@ -345,7 +340,6 @@ export default function App() {
     }
   }, [token, user?.id]);
 
-  // Examination countdown.
   useEffect(() => {
     if (!active?.session?.deadline_at) return;
 
@@ -371,23 +365,11 @@ export default function App() {
     return () => clearInterval(id);
   }, [active?.session?.id]);
 
-  // =================================================
-  // FULLSCREEN MONITORING
-  // =================================================
-
   useEffect(() => {
-    if (!active?.session?.id) return;
+    if (!active) return;
 
     const onFs = () => {
-      if (
-        !document.fullscreenElement &&
-        !finishingRef.current &&
-        !submissionLock.current
-      ) {
-        // Show the blocking popup immediately.
-        setFullscreenExited(true);
-
-        // Record the violation on the backend.
+      if (!document.fullscreenElement) {
         reportViolation(
           'Fullscreen Exit',
           'Student exited browser full-screen mode.'
@@ -397,12 +379,12 @@ export default function App() {
 
     document.addEventListener('fullscreenchange', onFs);
 
-    return () => {
-      document.removeEventListener('fullscreenchange', onFs);
-    };
+    return () => document.removeEventListener('fullscreenchange', onFs);
   }, [active?.session?.id]);
 
-  // Attach camera stream after React renders the video element.
+  // Attach the camera stream after React has rendered the live exam screen.
+  // Previously videoRef.current was null when getUserMedia() resolved because
+  // the video element is only rendered once active exam data is set.
   useEffect(() => {
     const video = videoRef.current;
     const stream = streamRef.current;
@@ -412,14 +394,10 @@ export default function App() {
     video.srcObject = stream;
 
     const playPromise = video.play();
-
     if (playPromise) {
       playPromise.catch((error) => {
         console.error('Unable to start camera preview:', error);
-
-        setMessage(
-          'Camera is connected, but the preview could not start. Please reload and check camera permissions.'
-        );
+        setMessage('Camera is connected, but the preview could not start. Please reload and check camera permissions.');
       });
     }
 
@@ -489,7 +467,10 @@ export default function App() {
 
     } catch (e: any) {
       console.error('Student registration error:', e);
-      setMessage(e.message || 'Registration failed. Please try again.');
+
+      setMessage(
+        e.message || 'Registration failed. Please try again.'
+      );
 
     } finally {
       setBusy(false);
@@ -877,6 +858,7 @@ export default function App() {
         throw new Error('This examination has not been published yet.');
       }
 
+      // Recheck schedule when the student selects the examination.
       const scheduleStatus = getExamScheduleStatus(exam, Date.now());
 
       if (scheduleStatus === 'invalid') {
@@ -893,6 +875,9 @@ export default function App() {
         throw new Error('This examination has ended. Starting is no longer allowed.');
       }
 
+      // Create/retrieve the server exam session first, as in the original
+      // flow. Then request the camera before fullscreen so Android Chrome's
+      // permission prompt cannot interrupt an active fullscreen session.
       const r = await request(
         `/student/exams/${exam.id}/start`,
         token,
@@ -921,7 +906,6 @@ export default function App() {
 
       setPendingExamData(data);
       setPendingExam(exam);
-
       setMessage(
         data.exam.proctoringEnabled
           ? 'Camera is ready. Review the preview, then tap Continue to Exam.'
@@ -932,7 +916,6 @@ export default function App() {
       stopCamera();
       setPendingExam(null);
       setPendingExamData(null);
-
       setMessage(
         e.message ||
         'Unable to prepare the examination. Please check camera permission and try again.'
@@ -952,6 +935,9 @@ export default function App() {
       return;
     }
 
+    // Fullscreen that was active before the student's authorized exam entry
+    // is a violation. Record it against the prepared session before activating
+    // the exam UI. The backend applies the configured limit and auto-submit rule.
     if (document.fullscreenElement) {
       try {
         const violationResponse = await request(
@@ -981,66 +967,46 @@ export default function App() {
 
           await loadExams();
           await loadResults().catch(() => {});
-
           setMessage('Examination automatically submitted: Fullscreen Already Active.');
           return;
         }
-
       } catch (error: any) {
         console.error('Unable to record pre-existing fullscreen violation:', error);
-
         setMessage(
           error.message ||
           'Unable to record the fullscreen violation. The examination has not started. Please try again.'
         );
-
         return;
       }
-
     } else {
+      // This function is called directly by the student's Continue button.
+      // Keep the fullscreen request before any network await to preserve the
+      // browser's user-activation requirement, especially on Android Chrome.
       const examElement = document.documentElement;
 
-      if (
-        !document.fullscreenEnabled ||
-        typeof examElement.requestFullscreen !== 'function'
-      ) {
+      if (!document.fullscreenEnabled || typeof examElement.requestFullscreen !== 'function') {
         setMessage(
           'Fullscreen is unavailable. Open the exam over HTTPS in the latest Chrome browser and try again.'
         );
-
         stopCamera();
         setPendingExam(null);
         setPendingExamData(null);
-
         return;
       }
 
       try {
         try {
-          await examElement.requestFullscreen({
-            navigationUI: 'hide'
-          });
-
+          await examElement.requestFullscreen({ navigationUI: 'hide' });
         } catch (optionsError) {
-          console.warn(
-            'Fullscreen options were rejected; retrying standard fullscreen.',
-            optionsError
-          );
-
+          console.warn('Fullscreen options were rejected; retrying standard fullscreen.', optionsError);
           await examElement.requestFullscreen();
         }
-
       } catch (fullscreenError) {
         console.error('Fullscreen request failed:', fullscreenError);
-
         stopCamera();
         setPendingExam(null);
         setPendingExamData(null);
-
-        setMessage(
-          'The browser could not enter fullscreen. Please select Start Exam and try again.'
-        );
-
+        setMessage('The browser could not enter fullscreen. Please select Start Exam and try again.');
         return;
       }
 
@@ -1048,27 +1014,17 @@ export default function App() {
         stopCamera();
         setPendingExam(null);
         setPendingExamData(null);
-
-        setMessage(
-          'Fullscreen was not activated. Please try again in the latest Chrome browser.'
-        );
-
+        setMessage('Fullscreen was not activated. Please try again in the latest Chrome browser.');
         return;
       }
     }
 
     try {
+      // The camera was already requested before fullscreen. If proctoring is
+      // enabled but no stream exists, fail safely instead of starting unproctored.
       if (data.exam.proctoringEnabled && !streamRef.current) {
-        throw new Error(
-          'Camera is not active. Please restart the exam and allow camera access.'
-        );
+        throw new Error('Camera is not active. Please restart the exam and allow camera access.');
       }
-
-      // Reset state for a new active session.
-      finishingRef.current = false;
-      setFullscreenExited(false);
-      violationLock.current = false;
-      submissionLock.current = false;
 
       setActive(data);
       setPendingExam(null);
@@ -1076,10 +1032,7 @@ export default function App() {
 
       setAnswers(
         Object.fromEntries(
-          data.answers.map((a: any) => [
-            a.question_id,
-            a.selected_option
-          ])
+          data.answers.map((a: any) => [a.question_id, a.selected_option])
         )
       );
 
@@ -1091,70 +1044,16 @@ export default function App() {
 
     } catch (e: any) {
       stopCamera();
-
       setPendingExam(null);
       setPendingExamData(null);
-
       if (document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});
       }
-
-      setMessage(
-        e.message ||
-        'Unable to start the examination. Please try again.'
-      );
+      setMessage(e.message || 'Unable to start the examination. Please try again.');
     }
   }
 
-  // =================================================
-  // FULLSCREEN RESTORATION
-  // =================================================
-
-  async function restoreFullscreen() {
-    if (restoringFullscreen || finishingRef.current) return;
-
-    setRestoringFullscreen(true);
-    setMessage('');
-
-    try {
-      if (!document.fullscreenElement) {
-        try {
-          await document.documentElement.requestFullscreen({
-            navigationUI: 'hide'
-          });
-
-        } catch {
-          // Some browsers do not support the navigationUI option.
-          await document.documentElement.requestFullscreen();
-        }
-      }
-
-      if (!document.fullscreenElement) {
-        throw new Error(
-          'Fullscreen could not be restored. Please try again.'
-        );
-      }
-
-      setFullscreenExited(false);
-
-      setMessage(
-        'Fullscreen restored. You may continue your examination.'
-      );
-
-    } catch (error: any) {
-      setMessage(
-        error.message ||
-        'Unable to restore fullscreen. Please try again.'
-      );
-
-    } finally {
-      setRestoringFullscreen(false);
-    }
-  }
-
-  // =================================================
-  // CAMERA EVIDENCE CAPTURE
-  // =================================================
+  const [qIndex, setQIndex] = useState(0);
 
   function startEvidenceCapture(sessionId: string) {
     captureRef.current = window.setInterval(async () => {
@@ -1165,7 +1064,6 @@ export default function App() {
       const canvas = document.createElement('canvas');
 
       canvas.width = 640;
-
       canvas.height = Math.round(
         640 * video.videoHeight / video.videoWidth
       );
@@ -1184,11 +1082,9 @@ export default function App() {
             mimeType: 'image/jpeg'
           })
         });
-
       } catch {
         // Evidence upload failure does not interrupt the examination.
       }
-
     }, 30000);
   }
 
@@ -1207,19 +1103,8 @@ export default function App() {
     }
   }
 
-  // =================================================
-  // VIOLATION REPORTING
-  // =================================================
-
   async function reportViolation(type: string, details: string) {
-    if (
-      !active?.session?.id ||
-      violationLock.current ||
-      finishingRef.current ||
-      submissionLock.current
-    ) {
-      return;
-    }
+    if (!active?.session?.id || violationLock.current) return;
 
     violationLock.current = true;
 
@@ -1249,13 +1134,7 @@ export default function App() {
     }
   }
 
-  // =================================================
-  // SAVE ANSWER
-  // =================================================
-
   async function saveAnswer(q: Question, option: number) {
-    if (fullscreenExited) return;
-
     setAnswers(previous => ({
       ...previous,
       [q.id]: option
@@ -1275,18 +1154,8 @@ export default function App() {
     }
   }
 
-  // =================================================
-  // FINISH EXAMINATION
-  // =================================================
-
   async function finishClient() {
-    finishingRef.current = true;
-
-    setFullscreenExited(false);
-    setRestoringFullscreen(false);
-
     stopCamera();
-
     setActive(null);
 
     if (document.fullscreenElement) {
@@ -1303,14 +1172,10 @@ export default function App() {
     submissionLock.current = true;
 
     try {
-      await request(
-        `/student/sessions/${active.session.id}/submit`,
-        token,
-        {
-          method: 'POST',
-          body: JSON.stringify({ reason })
-        }
-      );
+      await request(`/student/sessions/${active.session.id}/submit`, token, {
+        method: 'POST',
+        body: JSON.stringify({ reason })
+      });
 
       setMessage(`Examination submitted: ${reason}`);
 
@@ -1323,10 +1188,6 @@ export default function App() {
       submissionLock.current = false;
     }
   }
-
-  // =================================================
-  // PUBLISH / REPUBLISH EXAM
-  // =================================================
 
   async function publishExam(
     id: string,
@@ -1343,27 +1204,18 @@ export default function App() {
 
       if (startsAt !== undefined || endsAt !== undefined) {
         if (!startsAt || !endsAt) {
-          throw new Error(
-            'Please provide both the new start and end date/time.'
-          );
+          throw new Error('Please provide both the new start and end date/time.');
         }
 
         const startDate = new Date(startsAt);
         const endDate = new Date(endsAt);
 
-        if (
-          !Number.isFinite(startDate.getTime()) ||
-          !Number.isFinite(endDate.getTime())
-        ) {
-          throw new Error(
-            'Please enter valid examination start and end date/time.'
-          );
+        if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) {
+          throw new Error('Please enter valid examination start and end date/time.');
         }
 
         if (endDate.getTime() <= startDate.getTime()) {
-          throw new Error(
-            'Exam end date/time must be later than the start date/time.'
-          );
+          throw new Error('Exam end date/time must be later than the start date/time.');
         }
 
         payload.startsAt = startDate.toISOString();
@@ -1382,17 +1234,12 @@ export default function App() {
             ? 'Examination published successfully.'
             : 'Examination unpublished.'
       );
-
       await loadExams();
 
     } catch (e: any) {
       setMessage(e.message);
     }
   }
-
-  // =================================================
-  // EXPORT RESULTS
-  // =================================================
 
   async function exportResults(format: 'csv' | 'xlsx') {
     try {
@@ -1765,74 +1612,6 @@ export default function App() {
 
     return (
       <main className="exam-shell">
-
-        {/* BLOCKING FULLSCREEN WARNING */}
-
-        {fullscreenExited && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="fullscreen-warning-title"
-            onKeyDown={e => {
-              if (e.key !== 'Tab') {
-                e.preventDefault();
-                e.stopPropagation();
-              }
-            }}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 99999,
-              background: 'rgba(0, 0, 0, 0.88)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '20px'
-            }}
-          >
-            <section
-              className="panel"
-              style={{
-                width: '100%',
-                maxWidth: '480px',
-                textAlign: 'center',
-                padding: '2rem'
-              }}
-            >
-              <h2
-                id="fullscreen-warning-title"
-                style={{ color: '#dc2626' }}
-              >
-                Fullscreen Mode Required
-              </h2>
-
-              <p>
-                You have exited fullscreen mode during the examination.
-              </p>
-
-              <p>
-                This incident has been recorded as a proctoring violation.
-                You cannot continue until fullscreen mode is restored.
-              </p>
-
-              {message && (
-                <p className="notice">{message}</p>
-              )}
-
-              <button
-                type="button"
-                className="primary"
-                disabled={restoringFullscreen}
-                onClick={restoreFullscreen}
-              >
-                {restoringFullscreen
-                  ? 'Restoring Fullscreen...'
-                  : 'Return to Fullscreen'}
-              </button>
-            </section>
-          </div>
-        )}
-
         <header className="exam-top">
           <div>
             <p className="eyebrow">LIVE EXAMINATION</p>
@@ -1844,11 +1623,7 @@ export default function App() {
             {(remaining % 60).toString().padStart(2, '0')}
           </div>
 
-          <button
-            className="danger"
-            disabled={fullscreenExited}
-            onClick={() => submit()}
-          >
+          <button className="danger" onClick={() => submit()}>
             Submit test
           </button>
         </header>
@@ -1869,7 +1644,6 @@ export default function App() {
               {current?.options.map((opt: string, i: number) => (
                 <button
                   key={i}
-                  disabled={fullscreenExited}
                   className={`option ${
                     current && answers[current.id] === i ? 'selected' : ''
                   }`}
@@ -1884,7 +1658,7 @@ export default function App() {
             <div className="question-actions">
               <button
                 className="secondary"
-                disabled={qIndex === 0 || fullscreenExited}
+                disabled={qIndex === 0}
                 onClick={() => setQIndex(qIndex - 1)}
               >
                 Previous
@@ -1892,10 +1666,7 @@ export default function App() {
 
               <button
                 className="primary"
-                disabled={
-                  qIndex === active.questions.length - 1 ||
-                  fullscreenExited
-                }
+                disabled={qIndex === active.questions.length - 1}
                 onClick={() => setQIndex(qIndex + 1)}
               >
                 Next question
@@ -1915,7 +1686,6 @@ export default function App() {
               {active.questions.map((q: Question, i: number) => (
                 <button
                   key={q.id}
-                  disabled={fullscreenExited}
                   className={
                     i === qIndex
                       ? 'current'
@@ -1951,18 +1721,9 @@ export default function App() {
   if (pendingExam) {
     return (
       <main className="exam-shell">
-        <section
-          className="panel"
-          style={{
-            maxWidth: '640px',
-            margin: '8vh auto',
-            padding: '2rem'
-          }}
-        >
+        <section className="panel" style={{ maxWidth: '640px', margin: '8vh auto', padding: '2rem' }}>
           <p className="eyebrow">EXAMINATION SETUP</p>
-
           <h2>{pendingExam.title}</h2>
-
           <p className="muted">
             {streamRef.current
               ? 'Camera is active. Check the preview, then continue to the examination.'
@@ -1970,13 +1731,7 @@ export default function App() {
           </p>
 
           {streamRef.current && (
-            <div
-              className="camera-box"
-              style={{
-                maxWidth: '360px',
-                margin: '1rem auto'
-              }}
-            >
+            <div className="camera-box" style={{ maxWidth: '360px', margin: '1rem auto' }}>
               <video ref={videoRef} autoPlay muted playsInline />
               <small>Camera preview</small>
             </div>
@@ -1987,11 +1742,7 @@ export default function App() {
             only after the server successfully starts your session.
           </p>
 
-          <button
-            type="button"
-            className="primary"
-            onClick={continueToExam}
-          >
+          <button type="button" className="primary" onClick={continueToExam}>
             Continue to Exam
           </button>
 
@@ -2105,10 +1856,7 @@ export default function App() {
               </div>
 
               <div className="stat-card">
-                <span>
-                  {isAdmin ? 'Submitted results' : 'Available tests'}
-                </span>
-
+                <span>{isAdmin ? 'Submitted results' : 'Available tests'}</span>
                 <strong>
                   {isAdmin
                     ? results.length
@@ -2206,7 +1954,6 @@ export default function App() {
                   }
                 >
                   <option value="">Select Course</option>
-
                   {COURSE_OPTIONS.map(course => (
                     <option key={course} value={course}>
                       {course}
@@ -2349,9 +2096,7 @@ export default function App() {
                 Publish immediately
               </label>
 
-              <button className="primary">
-                Create examination
-              </button>
+              <button className="primary">Create examination</button>
             </form>
           </section>
         )}
@@ -2463,9 +2208,7 @@ export default function App() {
                 />
               </label>
 
-              <button className="primary">
-                Add question
-              </button>
+              <button className="primary">Add question</button>
             </form>
           </section>
         )}
@@ -2477,7 +2220,6 @@ export default function App() {
             <div className="panel-heading">
               <div>
                 <h2>Generate MCQs with AI</h2>
-
                 <p className="muted">
                   Generate between 1 and 100 questions in one request.
                 </p>
@@ -2538,15 +2280,11 @@ export default function App() {
                     setAiForm({
                       ...aiForm,
                       count: String(
-                        Math.min(
-                          100,
-                          Math.max(1, Number.isFinite(n) ? n : 1)
-                        )
+                        Math.min(100, Math.max(1, Number.isFinite(n) ? n : 1))
                       )
                     });
                   }}
                 />
-
                 <small className="muted">
                   Select any number from 1 to 100.
                 </small>
@@ -2582,12 +2320,10 @@ export default function App() {
             {aiGenerating && (
               <div className="notice">
                 <strong>AI generation in progress</strong>
-
                 <p>
                   Your questions are being generated in batches of 20.
                   Please keep this page open until generation completes.
                 </p>
-
                 <p className="tiny">
                   The backend returns the complete result after all batches
                   have been validated.
@@ -2619,7 +2355,6 @@ export default function App() {
                 <div className="panel-heading">
                   <div>
                     <h2>Generated question review</h2>
-
                     <p className="muted">
                       Review the correct answer and explanation.
                       Edit or delete questions before adding them.
@@ -2632,7 +2367,6 @@ export default function App() {
                 <div className="form-grid">
                   <label>
                     Add all questions to examination
-
                     <select
                       id="bulkExamSelect"
                       defaultValue=""
@@ -2695,7 +2429,6 @@ export default function App() {
                         {q.options.map((o, j) => (
                           <label key={j}>
                             Option {String.fromCharCode(65 + j)}
-
                             <input
                               value={o}
                               onChange={e =>
@@ -2807,7 +2540,6 @@ export default function App() {
 
                     <label>
                       Add this question to examination
-
                       <select
                         defaultValue=""
                         onChange={e => {
@@ -2892,15 +2624,12 @@ export default function App() {
                       <td>{r.roll_number}</td>
                       <td>{r.course}</td>
                       <td>{r.exam_title}</td>
-
                       <td>
                         {r.obtained_marks}/{r.total_marks}
                       </td>
-
                       <td>
                         {Number(r.percentage).toFixed(1)}%
                       </td>
-
                       <td>
                         <span
                           className={
@@ -2910,7 +2639,6 @@ export default function App() {
                           {r.result_status}
                         </span>
                       </td>
-
                       <td>{r.violation_count}</td>
                       <td>{r.submission_reason}</td>
                     </tr>
@@ -2943,12 +2671,7 @@ function ExamList({
   exams: Exam[];
   isAdmin: boolean;
   now: number;
-  onPublish: (
-    id: string,
-    isPublished: boolean,
-    startsAt?: string,
-    endsAt?: string
-  ) => void;
+  onPublish: (id: string, isPublished: boolean, startsAt?: string, endsAt?: string) => void;
   onStart: (e: Exam) => void;
 }) {
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -2963,9 +2686,7 @@ function ExamList({
 
   function submitRepublish(event: React.FormEvent, examId: string) {
     event.preventDefault();
-
     onPublish(examId, true, newStartsAt, newEndsAt);
-
     setEditingScheduleId(null);
   }
 
@@ -3024,7 +2745,6 @@ function ExamList({
                         >
                           Republish / Change schedule
                         </button>
-
                         <button
                           type="button"
                           className="secondary"
@@ -3043,9 +2763,13 @@ function ExamList({
                       </button>
                     )}
                   </>
+                ) : e.session_status === 'violated' ? (
+                  <button className="danger" disabled>
+                    VIOLATED – AUTO SUBMITTED
+                  </button>
                 ) : e.session_status === 'submitted' ? (
                   <button className="secondary" disabled>
-                    Submitted
+                    SUBMITTED
                   </button>
                 ) : e.is_published === false ? (
                   <button className="secondary" disabled>
@@ -3068,7 +2792,7 @@ function ExamList({
                     className="primary"
                     onClick={() => onStart(e)}
                   >
-                    Start exam
+                    START EXAM
                   </button>
                 )}
               </div>
@@ -3076,15 +2800,10 @@ function ExamList({
               {isAdmin && editingScheduleId === e.id && (
                 <form
                   className="form-grid"
-                  style={{
-                    gridColumn: '1 / -1',
-                    marginTop: '1rem'
-                  }}
+                  style={{ gridColumn: '1 / -1', marginTop: '1rem' }}
                   onSubmit={event => submitRepublish(event, e.id)}
                 >
-                  <h3 className="wide">
-                    Republish examination with a new schedule
-                  </h3>
+                  <h3 className="wide">Republish examination with a new schedule</h3>
 
                   <label>
                     New start date/time
@@ -3106,18 +2825,10 @@ function ExamList({
                     />
                   </label>
 
-                  <div
-                    className="wide"
-                    style={{
-                      display: 'flex',
-                      gap: '0.75rem',
-                      flexWrap: 'wrap'
-                    }}
-                  >
+                  <div className="wide" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                     <button type="submit" className="primary">
                       Confirm Republish
                     </button>
-
                     <button
                       type="button"
                       className="secondary"
@@ -3126,10 +2837,8 @@ function ExamList({
                       Cancel
                     </button>
                   </div>
-
                   <p className="muted wide">
-                    Republishing creates a new exam attempt window.
-                    Previous submitted attempts remain preserved.
+                    Republishing creates a new exam attempt window. Previous submitted attempts remain preserved.
                   </p>
                 </form>
               )}

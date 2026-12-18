@@ -1096,7 +1096,12 @@ app.get('/api/student/exams', auth('student'), asyncRoute(async (req, res) => {
       (SELECT COUNT(*) FROM examination_questions eq
        WHERE eq.examination_id=e.id) question_count,
       ss.id session_id,
-      ss.status session_status
+      CASE
+        WHEN ss.status='submitted'
+          AND ss.submission_reason ILIKE 'Violation:%'
+          THEN 'violated'
+        ELSE ss.status
+      END session_status
      FROM examinations e
      LEFT JOIN examination_sessions ss
        ON ss.examination_id=e.id
