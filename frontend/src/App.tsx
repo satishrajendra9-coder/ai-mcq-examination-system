@@ -854,10 +854,6 @@ export default function App() {
     setMessage('');
 
     try {
-      if (exam.session_status === 'submitted') {
-        throw new Error('This examination has already been submitted.');
-      }
-
       if (exam.is_published === false) {
         throw new Error('This examination has not been published yet.');
       }
@@ -2767,8 +2763,6 @@ function ExamList({
                       </button>
                     )}
                   </>
-                ) : e.session_status === 'submitted' ? (
-                  <span className="status-pill">Submitted</span>
                 ) : e.is_published === false ? (
                   <button className="secondary" disabled>
                     Not Published

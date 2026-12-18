@@ -611,7 +611,12 @@ app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, 
     `UPDATE examinations
      SET is_published=$2,
          starts_at=COALESCE($3::timestamptz, starts_at),
-         ends_at=COALESCE($4::timestamptz, ends_at)
+         ends_at=COALESCE($4::timestamptz, ends_at),
+         publication_version = CASE
+           WHEN $2 = TRUE AND $3::timestamptz IS NOT NULL
+             THEN publication_version + 1
+           ELSE publication_version
+         END
      WHERE id=$1
      RETURNING *`,
     [req.params.id, body.isPublished, body.startsAt || null, body.endsAt || null]
@@ -1094,7 +1099,9 @@ app.get('/api/student/exams', auth('student'), asyncRoute(async (req, res) => {
       ss.status session_status
      FROM examinations e
      LEFT JOIN examination_sessions ss
-       ON ss.examination_id=e.id AND ss.student_id=$1
+       ON ss.examination_id=e.id
+      AND ss.student_id=$1
+      AND ss.publication_version=e.publication_version
      WHERE e.is_published=TRUE
        AND e.course=$2
        AND e.passing_year=$3
@@ -1180,9 +1187,11 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
 
     const existing = await client.query(
       `SELECT * FROM examination_sessions
-       WHERE examination_id=$1 AND student_id=$2
+       WHERE examination_id=$1
+         AND student_id=$2
+         AND publication_version=$3
        FOR UPDATE`,
-      [exam.id, req.user!.id]
+      [exam.id, req.user!.id, exam.publication_version]
     );
 
     if (existing.rows[0]?.status === 'submitted') {
@@ -1205,10 +1214,10 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
 
       const created = await client.query(
         `INSERT INTO examination_sessions
-         (examination_id,student_id,deadline_at)
-         VALUES($1,$2,$3)
+         (examination_id,student_id,deadline_at,publication_version)
+         VALUES($1,$2,$3,$4)
          RETURNING *`,
-        [exam.id, req.user!.id, deadline]
+        [exam.id, req.user!.id, deadline, exam.publication_version]
       );
 
       session = created.rows[0];
