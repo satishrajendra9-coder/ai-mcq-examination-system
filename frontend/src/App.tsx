@@ -2763,6 +2763,10 @@ function ExamList({
                       </button>
                     )}
                   </>
+                ) : e.session_status === 'submitted' ? (
+                  <button className="secondary" disabled>
+                    Submitted
+                  </button>
                 ) : e.is_published === false ? (
                   <button className="secondary" disabled>
                     Not Published
