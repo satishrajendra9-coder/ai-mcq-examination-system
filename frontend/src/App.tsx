@@ -868,33 +868,49 @@ export default function App() {
         throw new Error('This examination has ended. Starting is no longer allowed.');
       }
 
-      // Request fullscreen immediately from the Start Exam click.
-      // navigationUI: 'hide' asks supported browsers to hide browser UI.
-      // This is a hint; Android Chrome may still show some browser controls.
+      // Request fullscreen directly from the Start Exam click, before any
+      // network or camera await. This is the most compatible approach for
+      // desktop browsers and Android Chrome.
       if (!document.fullscreenElement) {
         const examElement = document.documentElement;
 
-        if (typeof examElement.requestFullscreen !== 'function') {
+        if (!document.fullscreenEnabled || typeof examElement.requestFullscreen !== 'function') {
           throw new Error(
-            'Fullscreen is not supported by this browser. Please use the latest Chrome browser.'
+            'Fullscreen is unavailable in this browser or page context. Open the exam over HTTPS in the latest Chrome browser and try again.'
           );
         }
 
         try {
-          await examElement.requestFullscreen({ navigationUI: 'hide' });
+          // First ask browsers that support the option to minimize browser UI.
+          try {
+            await examElement.requestFullscreen({ navigationUI: 'hide' });
+          } catch (optionsError) {
+            // Compatibility fallback for browsers that reject the options object.
+            console.warn(
+              'Fullscreen options were rejected; retrying standard fullscreen.',
+              optionsError
+            );
+            await examElement.requestFullscreen();
+          }
         } catch (fullscreenError) {
           console.error('Fullscreen request failed:', fullscreenError);
           throw new Error(
-            'Unable to enter fullscreen mode. Please check browser support and try again.'
+            'The browser refused fullscreen mode. Tap Start Exam again and allow fullscreen if prompted.'
           );
         }
 
-        // Verify that fullscreen actually became active.
+        // Do not start the exam unless the browser confirms fullscreen mode.
         if (!document.fullscreenElement) {
           throw new Error(
-            'The browser did not enter fullscreen mode. Please try again.'
+            'Fullscreen was not activated. Please retry using the latest Chrome browser.'
           );
         }
+
+        console.info('Exam fullscreen activated:', {
+          element: document.fullscreenElement.tagName,
+          fullscreenEnabled: document.fullscreenEnabled,
+          userAgent: navigator.userAgent
+        });
       }
 
       const r = await request(
