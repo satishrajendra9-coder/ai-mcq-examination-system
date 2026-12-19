@@ -594,7 +594,9 @@ app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, 
   const r = await pool.query(
     `UPDATE examinations
      SET publication_version = CASE
-           WHEN $2=TRUE
+           -- Create a new attempt only when republishing an unpublished exam.
+           -- Repeated publish requests must not create extra attempts.
+           WHEN $2=TRUE AND is_published=FALSE
              THEN COALESCE(publication_version,1)+1
            ELSE COALESCE(publication_version,1)
          END,
