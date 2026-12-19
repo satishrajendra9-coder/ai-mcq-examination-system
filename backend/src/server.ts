@@ -1534,7 +1534,7 @@ app.post('/api/student/sessions/:id/violations', auth('student'), asyncRoute(asy
       session.auto_submit_on_violation &&
       (
         Number(session.max_violations) === 0 ||
-        count > Number(session.max_violations)
+        count >= Number(session.max_violations)
       )
     ) {
       await submitSession(
