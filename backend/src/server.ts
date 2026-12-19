@@ -590,20 +590,47 @@ app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
 }));
 
 app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, res) => {
-  const isPublished = Boolean(req.body.isPublished);
+  // Keep the request contract explicit. In particular, do not use Boolean()
+  // here because Boolean('false') is true in JavaScript.
+  const body = z.object({
+    isPublished: z.boolean(),
+    startsAt: z.string().datetime().optional(),
+    endsAt: z.string().datetime().optional()
+  }).parse(req.body);
+
+  const hasNewSchedule =
+    body.startsAt !== undefined || body.endsAt !== undefined;
+
+  if (hasNewSchedule && (!body.startsAt || !body.endsAt)) {
+    return res.status(400).json({
+      error: 'Both new start and end date/time are required for republishing.'
+    });
+  }
+
+  if (
+    body.startsAt && body.endsAt &&
+    new Date(body.endsAt).getTime() <= new Date(body.startsAt).getTime()
+  ) {
+    return res.status(400).json({
+      error: 'Examination end time must be after start time.'
+    });
+  }
+
   const r = await pool.query(
     `UPDATE examinations
      SET publication_version = CASE
-           -- Create a new attempt only when republishing an unpublished exam.
-           -- Repeated publish requests must not create extra attempts.
-           WHEN $2=TRUE AND is_published=FALSE
+           -- A republish with a new schedule is a new attempt window,
+           -- even when the examination is currently published.
+           WHEN $2=TRUE AND (is_published=FALSE OR $3::timestamptz IS NOT NULL)
              THEN COALESCE(publication_version,1)+1
            ELSE COALESCE(publication_version,1)
          END,
+         starts_at=COALESCE($3::timestamptz, starts_at),
+         ends_at=COALESCE($4::timestamptz, ends_at),
          is_published=$2
      WHERE id=$1
      RETURNING *`,
-    [req.params.id, isPublished]
+    [req.params.id, body.isPublished, body.startsAt ?? null, body.endsAt ?? null]
   );
 
   if (!r.rowCount) {
