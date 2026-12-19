@@ -30,6 +30,8 @@ type Exam = {
   duration_minutes: number;
   question_count: number;
   session_status?: string;
+  session_submission_reason?: string | null;
+  publication_version?: number;
   is_published?: boolean;
 };
 
@@ -1235,10 +1237,11 @@ export default function App() {
 
       const d = await r.json();
 
-      setMessage(`Proctoring event recorded: ${type}`);
-
       if (d.submitted) {
         await finishClient();
+        setMessage('VIOLATED – AUTO SUBMITTED');
+      } else {
+        setMessage(`Proctoring event recorded: ${type}`);
       }
 
     } catch (e: any) {
@@ -1312,9 +1315,8 @@ export default function App() {
         }
       );
 
-      setMessage(`Examination submitted: ${reason}`);
-
       await finishClient();
+      setMessage('SUBMITTED');
 
     } catch (e: any) {
       setMessage(e.message);
@@ -3045,7 +3047,9 @@ function ExamList({
                   </>
                 ) : e.session_status === 'submitted' ? (
                   <button className="secondary" disabled>
-                    Submitted
+                    {String(e.session_submission_reason || '').toLowerCase().startsWith('violation:')
+                      ? 'VIOLATED – AUTO SUBMITTED'
+                      : 'SUBMITTED'}
                   </button>
                 ) : e.is_published === false ? (
                   <button className="secondary" disabled>
@@ -3068,7 +3072,7 @@ function ExamList({
                     className="primary"
                     onClick={() => onStart(e)}
                   >
-                    Start exam
+                    START EXAM
                   </button>
                 )}
               </div>
