@@ -1101,7 +1101,7 @@ app.get('/api/student/exams', auth('student'), asyncRoute(async (req, res) => {
        WHERE eq.examination_id=e.id) question_count,
       ss.id session_id,
       ss.status session_status,
-      ss.submission_reason,
+      ss.submission_reason AS session_submission_reason,
       ss.violation_count,
       CASE
         WHEN ss.status='submitted' AND COALESCE(ss.submission_reason,'') ILIKE 'Violation:%'
