@@ -590,50 +590,25 @@ app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
 }));
 
 app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, res) => {
-  const body = z.object({
-    isPublished: z.boolean(),
-    startsAt: z.string().datetime().optional(),
-    endsAt: z.string().datetime().optional()
-  }).refine(
-    value => (value.startsAt === undefined) === (value.endsAt === undefined),
-    { message: 'Provide both the new start and end date/time.' }
-  ).parse(req.body);
-
-  if (body.startsAt && body.endsAt) {
-    if (new Date(body.endsAt).getTime() <= new Date(body.startsAt).getTime()) {
-      return res.status(400).json({
-        error: 'Examination end date/time must be later than start date/time.'
-      });
-    }
-  }
-
+  const isPublished = Boolean(req.body.isPublished);
   const r = await pool.query(
     `UPDATE examinations
-     SET is_published=$2,
-         starts_at=COALESCE($3::timestamptz, starts_at),
-         ends_at=COALESCE($4::timestamptz, ends_at),
-         publication_version = CASE
-           WHEN $2 = TRUE AND $3::timestamptz IS NOT NULL
-             THEN publication_version + 1
-           ELSE publication_version
-         END
+     SET publication_version = CASE
+           WHEN $2=TRUE
+             THEN COALESCE(publication_version,1)+1
+           ELSE COALESCE(publication_version,1)
+         END,
+         is_published=$2
      WHERE id=$1
      RETURNING *`,
-    [req.params.id, body.isPublished, body.startsAt || null, body.endsAt || null]
+    [req.params.id, isPublished]
   );
 
   if (!r.rowCount) {
-    return res.status(404).json({
-      error: 'Examination not found'
-    });
+    return res.status(404).json({ error: 'Examination not found' });
   }
 
-  res.json({
-    message: body.isPublished
-      ? (body.startsAt ? 'Examination republished with the new schedule.' : 'Examination published successfully.')
-      : 'Examination unpublished.',
-    exam: r.rows[0]
-  });
+  res.json(r.rows[0]);
 }));
 
 // =====================================================
@@ -1096,17 +1071,21 @@ app.get('/api/student/exams', auth('student'), asyncRoute(async (req, res) => {
       (SELECT COUNT(*) FROM examination_questions eq
        WHERE eq.examination_id=e.id) question_count,
       ss.id session_id,
+      ss.status session_status,
+      ss.submission_reason,
+      ss.violation_count,
       CASE
-        WHEN ss.status='submitted'
-          AND ss.submission_reason ILIKE 'Violation:%'
-          THEN 'violated'
-        ELSE ss.status
-      END session_status
+        WHEN ss.status='submitted' AND COALESCE(ss.submission_reason,'') ILIKE 'Violation:%'
+          THEN 'VIOLATED – AUTO SUBMITTED'
+        WHEN ss.status='submitted' THEN 'SUBMITTED'
+        WHEN ss.status='in_progress' THEN 'IN_PROGRESS'
+        ELSE 'START EXAM'
+      END AS student_display_status
      FROM examinations e
      LEFT JOIN examination_sessions ss
        ON ss.examination_id=e.id
       AND ss.student_id=$1
-      AND ss.publication_version=e.publication_version
+      AND ss.publication_version=COALESCE(e.publication_version,1)
      WHERE e.is_published=TRUE
        AND e.course=$2
        AND e.passing_year=$3
@@ -1194,7 +1173,7 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
       `SELECT * FROM examination_sessions
        WHERE examination_id=$1
          AND student_id=$2
-         AND publication_version=$3
+         AND publication_version=COALESCE($3,1)
        FOR UPDATE`,
       [exam.id, req.user!.id, exam.publication_version]
     );
@@ -1202,8 +1181,15 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
     if (existing.rows[0]?.status === 'submitted') {
       await client.query('ROLLBACK');
 
+      const violationSubmitted = String(existing.rows[0].submission_reason || '')
+        .toLowerCase().startsWith('violation:');
       return res.status(409).json({
-        error: 'This examination has already been submitted.'
+        error: 'This examination attempt has already been submitted.',
+        submitted: true,
+        studentStatus: violationSubmitted
+          ? 'VIOLATED – AUTO SUBMITTED'
+          : 'SUBMITTED',
+        submissionReason: existing.rows[0].submission_reason
       });
     }
 
@@ -1222,7 +1208,7 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
          (examination_id,student_id,deadline_at,publication_version)
          VALUES($1,$2,$3,$4)
          RETURNING *`,
-        [exam.id, req.user!.id, deadline, exam.publication_version]
+        [exam.id, req.user!.id, deadline, exam.publication_version || 1]
       );
 
       session = created.rows[0];
@@ -1270,6 +1256,15 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
 // =====================================================
 // SUBMISSION CALCULATION
 // =====================================================
+
+// Student-facing status is intentionally separate from the database session status.
+// Database status remains 'submitted' for both normal and violation submissions.
+function getStudentSubmissionStatus(reason: unknown): string {
+  return String(reason || '').toLowerCase().startsWith('violation:')
+    ? 'VIOLATED – AUTO SUBMITTED'
+    : 'SUBMITTED';
+}
+
 
 async function submitSession(
   client: PoolClient,
@@ -1413,7 +1408,10 @@ app.put('/api/student/sessions/:id/answers', auth('student'), asyncRoute(async (
       await client.query('COMMIT');
 
       return res.status(409).json({
-        error: 'Time expired. Examination submitted.'
+        error: 'Time expired. Examination submitted.',
+        submitted: true,
+        studentStatus: 'SUBMITTED',
+        submissionReason: 'Time Expired'
       });
     }
 
@@ -1523,7 +1521,10 @@ app.post('/api/student/sessions/:id/violations', auth('student'), asyncRoute(asy
 
     res.json({
       violationCount: count,
-      submitted
+      submitted,
+      studentStatus: submitted
+        ? 'VIOLATED – AUTO SUBMITTED'
+        : 'IN_PROGRESS'
     });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1602,6 +1603,8 @@ app.post('/api/student/sessions/:id/submit', auth('student'), asyncRoute(async (
 
     res.json({
       submitted: true,
+      studentStatus: getStudentSubmissionStatus(reason),
+      submissionReason: reason,
       result
     });
   } catch (error) {
