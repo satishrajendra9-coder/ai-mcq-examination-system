@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { FilesetResolver, FaceLandmarker, ObjectDetector } from '@mediapipe/tasks-vision';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
@@ -165,6 +164,117 @@ async function request(
   }
 }
 
+function QuestionPrompt({ text }: { text?: string }) {
+  const normalized = String(text ?? '')
+    .replace(/\\r\\n|\\n|\\r/g, '\n')
+    .replace(/\r\n?/g, '\n');
+
+  const codeStyle: React.CSSProperties = {
+    margin: '0.75rem 0',
+    padding: '0.9rem 1rem',
+    overflowX: 'auto',
+    borderRadius: '8px',
+    background: '#111827',
+    color: '#f9fafb',
+    fontFamily: 'Consolas, Monaco, monospace',
+    fontSize: '0.95rem',
+    lineHeight: 1.6,
+    whiteSpace: 'pre'
+  };
+
+  const parts: JSX.Element[] = [];
+  const fencePattern = /```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let partIndex = 0;
+  let foundFence = false;
+
+  while ((match = fencePattern.exec(normalized)) !== null) {
+    foundFence = true;
+    const beforeCode = normalized.slice(lastIndex, match.index);
+
+    if (beforeCode) {
+      parts.push(
+        <span key={`text-${partIndex++}`} style={{ whiteSpace: 'pre-wrap' }}>
+          {beforeCode}
+        </span>
+      );
+    }
+
+    parts.push(
+      <pre key={`code-${partIndex++}`} style={codeStyle}>
+        <code>{match[2].replace(/^\n|\n$/g, '')}</code>
+      </pre>
+    );
+
+    lastIndex = fencePattern.lastIndex;
+  }
+
+  if (foundFence) {
+    const remaining = normalized.slice(lastIndex);
+    if (remaining) {
+      parts.push(
+        <span key={`text-${partIndex++}`} style={{ whiteSpace: 'pre-wrap' }}>
+          {remaining}
+        </span>
+      );
+    }
+  } else {
+    const lines = normalized.split('\n');
+    const codeStartPattern =
+      /^\s*(def\s+|class\s+|for\s+|while\s+|if\s+|elif\s+|else\s*:|return\b|print\s*\(|import\s+|from\s+|try\s*:|except\b|with\s+|pass\s*$|break\s*$|continue\s*$|[a-zA-Z_]\w*\s*=(?!=)|[a-zA-Z_]\w*\s*\()/;
+
+    let codeStart = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (codeStartPattern.test(lines[i])) {
+        codeStart = i;
+        break;
+      }
+    }
+
+    if (codeStart >= 0) {
+      const questionText = lines.slice(0, codeStart).join('\n').trimEnd();
+      const codeText = lines.slice(codeStart).join('\n').trim();
+
+      if (questionText) {
+        parts.push(
+          <span key="question-text" style={{ whiteSpace: 'pre-wrap' }}>
+            {questionText}
+          </span>
+        );
+      }
+
+      if (codeText) {
+        parts.push(
+          <pre key="unfenced-code" style={codeStyle}>
+            <code>{codeText}</code>
+          </pre>
+        );
+      }
+    } else {
+      parts.push(
+        <span key="plain-text" style={{ whiteSpace: 'pre-wrap' }}>
+          {normalized}
+        </span>
+      );
+    }
+  }
+
+  return (
+    <div
+      className="question-prompt"
+      style={{
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+        lineHeight: 1.65,
+        fontWeight: 500
+      }}
+    >
+      {parts}
+    </div>
+  );
+}
+
 export default function App() {
   const [token, setToken] = useState(localStorage.getItem('token'));
 
@@ -268,9 +378,6 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const captureRef = useRef<number | undefined>(undefined);
-  const proctorAnimationRef = useRef<number | undefined>(undefined);
-  const proctorDetectorsRef = useRef<{ face: FaceLandmarker; object: ObjectDetector } | null>(null);
-  const proctorCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const violationLock = useRef(false);
   const submissionLock = useRef(false);
@@ -435,248 +542,6 @@ export default function App() {
       }
     };
   }, [active?.session?.id, pendingExam?.id]);
-
-  // =================================================
-  // LIVE CAMERA PROCTORING: FACE, PHONE, BLOCKING AND CAMERA STATUS
-  // =================================================
-
-  useEffect(() => {
-    const sessionId = active?.session?.id;
-    if (!sessionId || !active?.exam?.proctoringEnabled) return;
-
-    let cancelled = false;
-    let detectorBusy = false;
-    let lastVideoTime = -1;
-    let lastFrameCheck = 0;
-    let baselineSamples: Array<{ yaw: number; pitch: number }> = [];
-    let baseline: { yaw: number; pitch: number } | null = null;
-    const conditionSince: Record<string, number | null> = {
-      noFace: null,
-      multipleFaces: null,
-      phone: null,
-      lookingAway: null,
-      blocked: null
-    };
-    const reported: Record<string, boolean> = {
-      noFace: false,
-      multipleFaces: false,
-      phone: false,
-      lookingAway: false,
-      blocked: false
-    };
-
-    const stream = streamRef.current;
-    const track = stream?.getVideoTracks()[0];
-    const onTrackEnded = () => {
-      if (!cancelled && !finishingRef.current && !submissionLock.current) {
-        void reportViolation('Camera Disconnected', 'The camera video track ended during the examination.');
-      }
-    };
-    const onTrackMuted = () => {
-      if (!cancelled && !finishingRef.current && !submissionLock.current) {
-        void reportViolation('Camera Disabled', 'The camera stopped providing video during the examination.');
-      }
-    };
-
-    if (!stream || !track || track.readyState === 'ended') {
-      onTrackEnded();
-      return;
-    }
-
-    track.addEventListener('ended', onTrackEnded);
-    track.addEventListener('mute', onTrackMuted);
-
-    const setCondition = (
-      key: string,
-      activeNow: boolean,
-      durationMs: number,
-      violationType: string,
-      details: string
-    ) => {
-      const now = Date.now();
-      if (!activeNow) {
-        conditionSince[key] = null;
-        reported[key] = false;
-        return;
-      }
-      if (conditionSince[key] === null) conditionSince[key] = now;
-      if (!reported[key] && now - (conditionSince[key] as number) >= durationMs) {
-        reported[key] = true;
-        void reportViolation(violationType, details);
-      }
-    };
-
-    const initializeAndRun = async () => {
-      try {
-        setMessage('Initializing camera proctoring checks...');
-        const vision = await FilesetResolver.forVisionTasks(
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-        );
-        const [face, object] = await Promise.all([
-          FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
-            },
-            runningMode: 'VIDEO',
-            numFaces: 5,
-            outputFaceBlendshapes: false,
-            outputFacialTransformationMatrixes: false
-          }),
-          ObjectDetector.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'
-            },
-            runningMode: 'VIDEO',
-            scoreThreshold: 0.55,
-            maxResults: 10
-          })
-        ]);
-
-        if (cancelled) {
-          face.close();
-          object.close();
-          return;
-        }
-
-        proctorDetectorsRef.current = { face, object };
-        const video = videoRef.current;
-        if (!video) throw new Error('Camera preview element is unavailable.');
-        const canvas = document.createElement('canvas');
-        canvas.width = 160;
-        canvas.height = 90;
-        proctorCanvasRef.current = canvas;
-        const context = canvas.getContext('2d', { willReadFrequently: true });
-        if (!context) throw new Error('Unable to initialize camera frame analysis.');
-
-        const analyzeFrame = () => {
-          if (cancelled) return;
-          proctorAnimationRef.current = window.setTimeout(analyzeFrame, 500);
-
-          if (
-            detectorBusy ||
-            !videoRef.current ||
-            videoRef.current.readyState < 2 ||
-            !videoRef.current.videoWidth ||
-            videoRef.current.currentTime === lastVideoTime
-          ) return;
-
-          detectorBusy = true;
-          const currentVideo = videoRef.current;
-          lastVideoTime = currentVideo.currentTime;
-
-          try {
-            const timestamp = Math.max(performance.now(), 1);
-            const faceResult = face.detectForVideo(currentVideo, timestamp);
-            const objectResult = object.detectForVideo(currentVideo, timestamp);
-            const faces = faceResult.faceLandmarks || [];
-            const phoneFound = (objectResult.detections || []).some(detection =>
-              (detection.categories || []).some(category =>
-                String(category.categoryName || '').toLowerCase() === 'cell phone' &&
-                Number(category.score || 0) >= 0.55
-              )
-            );
-
-            setCondition(
-              'noFace', faces.length === 0, 10000,
-              'Face Not Detected', 'No student face was detected continuously for 10 seconds.'
-            );
-            setCondition(
-              'multipleFaces', faces.length >= 2, 3000,
-              'Multiple Faces Detected', `${faces.length} faces were detected continuously for 3 seconds.`
-            );
-            setCondition(
-              'phone', phoneFound, 3000,
-              'Mobile Phone Detected', 'A mobile phone was detected in the camera view for at least 3 seconds.'
-            );
-
-            if (faces.length === 1) {
-              const points = faces[0];
-              // Landmark-based head direction estimate. This is not eye-gaze tracking.
-              const leftEye = points[33];
-              const rightEye = points[263];
-              const nose = points[1];
-              const chin = points[152];
-              if (leftEye && rightEye && nose && chin) {
-                const eyeMidX = (leftEye.x + rightEye.x) / 2;
-                const eyeSpan = Math.max(Math.abs(rightEye.x - leftEye.x), 0.001);
-                const yaw = (nose.x - eyeMidX) / eyeSpan;
-                const faceHeight = Math.max(Math.abs(chin.y - leftEye.y), 0.001);
-                const pitch = (nose.y - leftEye.y) / faceHeight;
-                if (!baseline && baselineSamples.length < 10) {
-                  baselineSamples.push({ yaw, pitch });
-                  if (baselineSamples.length === 10) {
-                    baseline = {
-                      yaw: baselineSamples.reduce((sum, item) => sum + item.yaw, 0) / baselineSamples.length,
-                      pitch: baselineSamples.reduce((sum, item) => sum + item.pitch, 0) / baselineSamples.length
-                    };
-                  }
-                }
-                const lookingAway = baseline
-                  ? Math.abs(yaw - baseline.yaw) > 0.22 || Math.abs(pitch - baseline.pitch) > 0.22
-                  : false;
-                setCondition(
-                  'lookingAway', lookingAway, 10000,
-                  'Looking Away', 'The student appeared to keep their head turned away from the screen for 10 seconds.'
-                );
-              }
-            } else {
-              setCondition('lookingAway', false, 10000, 'Looking Away', '');
-            }
-
-            // Conservative obstruction heuristic: sustained almost-black or nearly uniform frames.
-            const now = Date.now();
-            if (now - lastFrameCheck >= 2000) {
-              lastFrameCheck = now;
-              context.drawImage(currentVideo, 0, 0, canvas.width, canvas.height);
-              const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-              let sum = 0;
-              let sumSquares = 0;
-              const samples = pixels.length / 4;
-              for (let i = 0; i < pixels.length; i += 16) {
-                const luminance = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
-                sum += luminance;
-                sumSquares += luminance * luminance;
-              }
-              const sampled = samples / 4;
-              const mean = sum / sampled;
-              const variance = Math.max(0, sumSquares / sampled - mean * mean);
-              const likelyBlocked = mean < 9 || (mean < 18 && variance < 4);
-              setCondition(
-                'blocked', likelyBlocked, 8000,
-                'Camera Blocked', 'The camera image remained almost completely dark or uniform for 8 seconds.'
-              );
-            }
-          } catch (error) {
-            console.error('Camera proctoring frame analysis failed:', error);
-          } finally {
-            detectorBusy = false;
-          }
-        };
-
-        setMessage('Camera proctoring is active. Keep your face visible and look toward the screen.');
-        analyzeFrame();
-      } catch (error: any) {
-        console.error('Unable to initialize camera proctoring:', error);
-        setMessage(`Camera proctoring could not initialize: ${error?.message || 'Unknown error'}. Please restart the exam.`);
-      }
-    };
-
-    void initializeAndRun();
-
-    return () => {
-      cancelled = true;
-      if (proctorAnimationRef.current !== undefined) {
-        window.clearTimeout(proctorAnimationRef.current);
-        proctorAnimationRef.current = undefined;
-      }
-      track.removeEventListener('ended', onTrackEnded);
-      track.removeEventListener('mute', onTrackMuted);
-      proctorDetectorsRef.current?.face.close();
-      proctorDetectorsRef.current?.object.close();
-      proctorDetectorsRef.current = null;
-      proctorCanvasRef.current = null;
-    };
-  }, [active?.session?.id]);
 
   // =================================================
   // STUDENT REGISTRATION
@@ -1159,6 +1024,12 @@ export default function App() {
         });
 
         streamRef.current = stream;
+
+        stream.getVideoTracks().forEach(t =>
+          t.addEventListener('ended', () =>
+            reportViolation('Camera Disconnected', 'Camera stream ended.')
+          )
+        );
       }
 
       setPendingExamData(data);
@@ -1440,15 +1311,6 @@ export default function App() {
     }
 
     captureRef.current = undefined;
-
-    if (proctorAnimationRef.current !== undefined) {
-      window.clearTimeout(proctorAnimationRef.current);
-      proctorAnimationRef.current = undefined;
-    }
-
-    proctorDetectorsRef.current?.face.close();
-    proctorDetectorsRef.current?.object.close();
-    proctorDetectorsRef.current = null;
 
     streamRef.current?.getTracks().forEach(t => t.stop());
     streamRef.current = null;
@@ -2114,7 +1976,7 @@ export default function App() {
               <span>{current?.marks} mark(s)</span>
             </div>
 
-            <h2>{current?.prompt}</h2>
+            <QuestionPrompt text={current?.prompt} />
 
             <div className="options">
               {current?.options.map((opt: string, i: number) => (
@@ -2917,9 +2779,10 @@ export default function App() {
                 {questions.map((q, i) => (
                   <article className="generated-q" key={i}>
                     <div className="panel-heading">
-                      <b>
-                        Q{i + 1}. {q.prompt}
-                      </b>
+                      <div>
+                        <b>Q{i + 1}.</b>
+                        <QuestionPrompt text={q.prompt} />
+                      </div>
 
                       <span className="muted">
                         {q.difficulty}
