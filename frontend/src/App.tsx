@@ -182,21 +182,82 @@ function QuestionPrompt({ text }: { text?: string }) {
     whiteSpace: 'pre'
   };
 
+  // Render bold text and inline code without displaying Markdown markers.
+  function renderInlineMarkdown(value: string, keyPrefix: string): JSX.Element[] {
+    const result: JSX.Element[] = [];
+    const pattern = /(\*\*[\s\S]+?\*\*|`[^`]+`)/g;
+
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let index = 0;
+
+    while ((match = pattern.exec(value)) !== null) {
+      if (match.index > lastIndex) {
+        result.push(
+          <React.Fragment key={`${keyPrefix}-text-${index++}`}>
+            {value.slice(lastIndex, match.index)}
+          </React.Fragment>
+        );
+      }
+
+      const token = match[0];
+
+      if (token.startsWith('**')) {
+        result.push(
+          <strong key={`${keyPrefix}-bold-${index++}`}>
+            {renderInlineMarkdown(token.slice(2, -2), `${keyPrefix}-nested`)}
+          </strong>
+        );
+      } else {
+        result.push(
+          <code
+            key={`${keyPrefix}-code-${index++}`}
+            style={{
+              background: '#e5e7eb',
+              color: '#b91c1c',
+              padding: '2px 6px',
+              borderRadius: '4px',
+              fontFamily: 'Consolas, Monaco, monospace',
+              fontSize: '0.95em',
+              fontWeight: 600
+            }}
+          >
+            {token.slice(1, -1)}
+          </code>
+        );
+      }
+
+      lastIndex = pattern.lastIndex;
+    }
+
+    if (lastIndex < value.length) {
+      result.push(
+        <React.Fragment key={`${keyPrefix}-text-${index}`}>
+          {value.slice(lastIndex)}
+        </React.Fragment>
+      );
+    }
+
+    return result;
+  }
+
   const parts: JSX.Element[] = [];
   const fencePattern = /```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g;
+
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let partIndex = 0;
   let foundFence = false;
 
+  // Process fenced code blocks first so inline Markdown is not applied inside code.
   while ((match = fencePattern.exec(normalized)) !== null) {
     foundFence = true;
     const beforeCode = normalized.slice(lastIndex, match.index);
 
     if (beforeCode) {
       parts.push(
-        <span key={`text-${partIndex++}`} style={{ whiteSpace: 'pre-wrap' }}>
-          {beforeCode}
+        <span key={`text-${partIndex++}`}>
+          {renderInlineMarkdown(beforeCode, `fence-text-${partIndex}`)}
         </span>
       );
     }
@@ -212,19 +273,22 @@ function QuestionPrompt({ text }: { text?: string }) {
 
   if (foundFence) {
     const remaining = normalized.slice(lastIndex);
+
     if (remaining) {
       parts.push(
-        <span key={`text-${partIndex++}`} style={{ whiteSpace: 'pre-wrap' }}>
-          {remaining}
+        <span key={`text-${partIndex++}`}>
+          {renderInlineMarkdown(remaining, `remaining-${partIndex}`)}
         </span>
       );
     }
   } else {
+    // Preserve support for code supplied without Markdown fences.
     const lines = normalized.split('\n');
     const codeStartPattern =
       /^\s*(def\s+|class\s+|for\s+|while\s+|if\s+|elif\s+|else\s*:|return\b|print\s*\(|import\s+|from\s+|try\s*:|except\b|with\s+|pass\s*$|break\s*$|continue\s*$|[a-zA-Z_]\w*\s*=(?!=)|[a-zA-Z_]\w*\s*\()/;
 
     let codeStart = -1;
+
     for (let i = 0; i < lines.length; i++) {
       if (codeStartPattern.test(lines[i])) {
         codeStart = i;
@@ -238,8 +302,8 @@ function QuestionPrompt({ text }: { text?: string }) {
 
       if (questionText) {
         parts.push(
-          <span key="question-text" style={{ whiteSpace: 'pre-wrap' }}>
-            {questionText}
+          <span key="question-text">
+            {renderInlineMarkdown(questionText, 'question')}
           </span>
         );
       }
@@ -253,8 +317,8 @@ function QuestionPrompt({ text }: { text?: string }) {
       }
     } else {
       parts.push(
-        <span key="plain-text" style={{ whiteSpace: 'pre-wrap' }}>
-          {normalized}
+        <span key="plain-text">
+          {renderInlineMarkdown(normalized, 'plain')}
         </span>
       );
     }
