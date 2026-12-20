@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
@@ -194,9 +194,9 @@ function QuestionPrompt({ text }: { text?: string }) {
     while ((match = pattern.exec(value)) !== null) {
       if (match.index > lastIndex) {
         result.push(
-          <React.Fragment key={`${keyPrefix}-text-${index++}`}>
+          <Fragment key={`${keyPrefix}-text-${index++}`}>
             {value.slice(lastIndex, match.index)}
-          </React.Fragment>
+          </Fragment>
         );
       }
 
@@ -232,9 +232,9 @@ function QuestionPrompt({ text }: { text?: string }) {
 
     if (lastIndex < value.length) {
       result.push(
-        <React.Fragment key={`${keyPrefix}-text-${index}`}>
+        <Fragment key={`${keyPrefix}-text-${index}`}>
           {value.slice(lastIndex)}
-        </React.Fragment>
+        </Fragment>
       );
     }
 
