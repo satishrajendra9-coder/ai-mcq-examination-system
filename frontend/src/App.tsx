@@ -381,7 +381,6 @@ export default function App() {
 
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [remaining, setRemaining] = useState(0);
-  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
 
   const [login, setLogin] = useState({
     rollNumber: '',
@@ -2032,9 +2031,34 @@ export default function App() {
           <button
             type="button"
             className="danger"
-            disabled={fullscreenExited}
+            disabled={fullscreenExited || submissionLock.current}
             onClick={() => {
-              setShowSubmitConfirm(true);
+              // Use the browser's native confirmation dialog. This avoids
+              // CSS stacking/overlay issues on the deployed Vercel page.
+              const unanswered = active.questions
+                .map((question: Question, index: number) => ({
+                  id: question.id,
+                  number: index + 1
+                }))
+                .filter((question: { id: string; number: number }) =>
+                  answers[question.id] === undefined
+                );
+
+              const unansweredText = unanswered.length
+                ? `\n\nUnanswered questions: ${unanswered
+                    .map((question: { number: number }) => `Q${question.number}`)
+                    .join(', ')}`
+                : '\n\nAll questions have been answered.';
+
+              const confirmed = window.confirm(
+                `You are about to submit this examination.${unansweredText}\n\nDo you want to submit now?`
+              );
+
+              if (confirmed) {
+                void submit();
+              } else if (unanswered.length > 0) {
+                setQIndex(unanswered[0].number - 1);
+              }
             }}
           >
             Submit test
@@ -2129,106 +2153,6 @@ export default function App() {
           </aside>
         </div>
 
-        {showSubmitConfirm && (
-          <div
-            role="presentation"
-            onClick={() => setShowSubmitConfirm(false)}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 1000000,
-              background: 'rgba(0, 0, 0, 0.72)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 20
-            }}
-          >
-            <section
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="submit-confirm-title"
-              onClick={event => event.stopPropagation()}
-              style={{
-                width: 'min(520px, 100%)',
-                maxHeight: '80vh',
-                overflowY: 'auto',
-                background: '#fff',
-                color: '#172033',
-                borderRadius: 14,
-                padding: 24,
-                boxShadow: '0 20px 60px rgba(0,0,0,.35)'
-              }}
-            >
-              <h2 id="submit-confirm-title">Confirm examination submission</h2>
-              {unansweredCount > 0 ? (
-                <>
-                  <p>
-                    You have <strong>{unansweredCount}</strong> unanswered
-                    question{unansweredCount === 1 ? '' : 's'}.
-                  </p>
-                  <p>Please review them before submitting:</p>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {unansweredQuestions.map(question => (
-                      <span
-                        key={question.id}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: 7,
-                          background: '#fff1f0',
-                          color: '#b42318',
-                          fontWeight: 600
-                        }}
-                      >
-                        Q{question.number}
-                      </span>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <p>All questions have been answered. Are you sure you want to submit?</p>
-              )}
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'flex-end',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                  marginTop: 24
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setShowSubmitConfirm(false)}
-                >
-                  Cancel
-                </button>
-                {unansweredCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQIndex(unansweredQuestions[0].number - 1);
-                      setShowSubmitConfirm(false);
-                    }}
-                  >
-                    Review unanswered
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => {
-                    setShowSubmitConfirm(false);
-                    void submit();
-                  }}
-                >
-                  Yes, submit examination
-                </button>
-              </div>
-            </section>
-          </div>
-        )}
       </main>
     );
   }
