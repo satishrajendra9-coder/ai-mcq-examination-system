@@ -2030,9 +2030,12 @@ export default function App() {
           </div>
 
           <button
+            type="button"
             className="danger"
             disabled={fullscreenExited}
-            onClick={() => setShowSubmitConfirm(true)}
+            onClick={() => {
+              setShowSubmitConfirm(true);
+            }}
           >
             Submit test
           </button>
@@ -2133,7 +2136,7 @@ export default function App() {
             style={{
               position: 'fixed',
               inset: 0,
-              zIndex: 10000,
+              zIndex: 1000000,
               background: 'rgba(0, 0, 0, 0.72)',
               display: 'flex',
               alignItems: 'center',
