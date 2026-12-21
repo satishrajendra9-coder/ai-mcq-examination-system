@@ -31,6 +31,8 @@ type Exam = {
   question_count: number;
   session_status?: string;
   session_submission_reason?: string | null;
+  session_submission_status?: string | null;
+  student_display_status?: string | null;
   publication_version?: number;
   is_published?: boolean;
 };
@@ -1160,7 +1162,7 @@ export default function App() {
           await loadExams();
           await loadResults().catch(() => {});
 
-          setMessage('Examination automatically submitted: Fullscreen Already Active.');
+          setMessage('Violated-AutoSubmitted');
           return;
         }
 
@@ -1415,7 +1417,7 @@ export default function App() {
 
       if (d.submitted) {
         await finishClient();
-        setMessage('VIOLATED – AUTO SUBMITTED');
+        setMessage('Violated-AutoSubmitted');
       } else {
         setMessage(`Proctoring event recorded: ${type}`);
       }
@@ -1493,7 +1495,7 @@ export default function App() {
       );
 
       await finishClient();
-      setMessage('SUBMITTED');
+      setMessage('Submitted');
 
     } catch (e: any) {
       setMessage(e.message);
@@ -3190,7 +3192,7 @@ export default function App() {
                       </td>
 
                       <td>{r.violation_count}</td>
-                      <td>{r.submission_reason}</td>
+                      <td>{r.submission_status || r.submission_reason || 'Submitted'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -3323,9 +3325,7 @@ function ExamList({
                   </>
                 ) : e.session_status === 'submitted' ? (
                   <button className="secondary" disabled>
-                    {String(e.session_submission_reason || '').toLowerCase().startsWith('violation:')
-                      ? 'VIOLATED – AUTO SUBMITTED'
-                      : 'SUBMITTED'}
+                    {e.student_display_status || e.session_submission_status || 'Submitted'}
                   </button>
                 ) : e.is_published === false ? (
                   <button className="secondary" disabled>

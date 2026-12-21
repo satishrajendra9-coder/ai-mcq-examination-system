@@ -267,50 +267,16 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
     passingYear: body.passingYear
   });
 
-  const client = await pool.connect();
-  let transactionStarted = false;
-
   try {
-    console.log(`[${requestId}] Starting registration transaction`);
-    await client.query('BEGIN');
-    transactionStarted = true;
+    console.log(`[${requestId}] Starting database INSERT`);
 
-    // Serialize registration requests for the same normalized roll number.
-    // This prevents two simultaneous requests from creating duplicate accounts.
-    await client.query(
-      `SELECT pg_advisory_xact_lock(hashtext($1))`,
-      [`student-roll:${rollNumber}`]
-    );
-
-    const existingStudent = await client.query(
-      `SELECT id
-       FROM students
-       WHERE UPPER(TRIM(roll_number)) = $1
-       LIMIT 1`,
-      [rollNumber]
-    );
-
-    if (existingStudent.rowCount) {
-      await client.query('ROLLBACK');
-      transactionStarted = false;
-
-      return res.status(409).json({
-        error: 'This roll number is already registered. Please contact the administrator if you need to correct your registration details.'
-      });
-    }
-
-    console.log(`[${requestId}] Roll number is available; inserting student`);
-
-    const result = await client.query(
+    const result = await pool.query(
       `INSERT INTO students
        (name,roll_number,course,passing_year,section,email)
        VALUES($1,$2,$3,$4,$5,$6)
        RETURNING id,name,roll_number,course,passing_year,section,email,created_at`,
       [name, rollNumber, body.course, body.passingYear, body.section, email]
     );
-
-    await client.query('COMMIT');
-    transactionStarted = false;
 
     console.log(`[${requestId}] Registration INSERT successful`);
 
@@ -320,14 +286,6 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
       student: result.rows[0]
     });
   } catch (error: any) {
-    if (transactionStarted) {
-      try {
-        await client.query('ROLLBACK');
-      } catch (rollbackError) {
-        console.error(`[${requestId}] Registration rollback failed`, rollbackError);
-      }
-    }
-
     console.error(`[${requestId}] Registration database error`, {
       message: error.message,
       code: error.code,
@@ -342,74 +300,8 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
     }
 
     throw error;
-  } finally {
-    client.release();
   }
 }));
-// =====================================================
-// ADMIN: REGISTERED STUDENT MANAGEMENT
-// =====================================================
-
-app.get('/api/admin/students', auth('admin'), asyncRoute(async (_req, res) => {
-  const result = await pool.query(
-    `SELECT st.id, st.name, st.roll_number, st.course, st.passing_year,
-            st.section, st.email, st.created_at,
-            (SELECT COUNT(*)::int
-             FROM examination_sessions ss
-             WHERE ss.student_id=st.id) AS attempt_count
-     FROM students st
-     ORDER BY st.created_at DESC NULLS LAST, st.name ASC`
-  );
-
-  res.json(result.rows);
-}));
-
-app.delete('/api/admin/students/:id', auth('admin'), asyncRoute(async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    await client.query('BEGIN');
-
-    const student = await client.query(
-      'SELECT id, email FROM students WHERE id=$1 FOR UPDATE',
-      [req.params.id]
-    );
-
-    if (!student.rowCount) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Student not found.' });
-    }
-
-    const attempts = await client.query(
-      `SELECT COUNT(*)::int AS count
-       FROM examination_sessions
-       WHERE student_id=$1`,
-      [req.params.id]
-    );
-
-    if (Number(attempts.rows[0]?.count || 0) > 0) {
-      await client.query('ROLLBACK');
-      return res.status(409).json({
-        error: 'This student cannot be removed because an examination attempt exists for this account. Keeping the account preserves examination attempts and result records.'
-      });
-    }
-
-    await client.query(
-      'DELETE FROM otp_challenges WHERE LOWER(email)=LOWER($1)',
-      [student.rows[0].email]
-    );
-    await client.query('DELETE FROM students WHERE id=$1', [req.params.id]);
-
-    await client.query('COMMIT');
-    res.json({ message: 'Student registration removed successfully.' });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}));
-
 // =====================================================
 // STUDENT OTP AUTHENTICATION
 // =====================================================
@@ -662,84 +554,6 @@ app.get('/api/admin/exams', auth('admin'), asyncRoute(async (_req, res) => {
   res.json(r.rows);
 }));
 
-app.delete('/api/admin/exams/:id', auth('admin'), asyncRoute(async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    await client.query('BEGIN');
-
-    const exam = await client.query(
-      'SELECT id FROM examinations WHERE id=$1 FOR UPDATE',
-      [req.params.id]
-    );
-
-    if (!exam.rowCount) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Examination not found.' });
-    }
-
-    // Remove all records belonging to this examination's student attempts.
-    await client.query(
-      `DELETE FROM examination_results
-       WHERE session_id IN (
-         SELECT id FROM examination_sessions WHERE examination_id=$1
-       )`,
-      [req.params.id]
-    );
-    await client.query(
-      `DELETE FROM student_answers
-       WHERE session_id IN (
-         SELECT id FROM examination_sessions WHERE examination_id=$1
-       )`,
-      [req.params.id]
-    );
-    await client.query(
-      `DELETE FROM proctoring_evidence
-       WHERE session_id IN (
-         SELECT id FROM examination_sessions WHERE examination_id=$1
-       )`,
-      [req.params.id]
-    );
-    await client.query(
-      `DELETE FROM proctoring_violations
-       WHERE session_id IN (
-         SELECT id FROM examination_sessions WHERE examination_id=$1
-       )`,
-      [req.params.id]
-    );
-    await client.query(
-      'DELETE FROM examination_sessions WHERE examination_id=$1',
-      [req.params.id]
-    );
-
-    // Delete only questions belonging to this exam and not shared with another exam.
-    await client.query(
-      `DELETE FROM questions q
-       WHERE q.id IN (
-         SELECT question_id FROM examination_questions WHERE examination_id=$1
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM examination_questions eq
-         WHERE eq.question_id=q.id AND eq.examination_id<>$1
-       )`,
-      [req.params.id]
-    );
-    await client.query(
-      'DELETE FROM examination_questions WHERE examination_id=$1',
-      [req.params.id]
-    );
-    await client.query('DELETE FROM examinations WHERE id=$1', [req.params.id]);
-
-    await client.query('COMMIT');
-    res.json({ message: 'Examination and its linked attempts, results and questions were deleted.' });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}));
-
 app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
   const b = examSchema.parse(req.body);
 
@@ -776,50 +590,54 @@ app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
 }));
 
 app.patch('/api/admin/exams/:id/publish', auth('admin'), asyncRoute(async (req, res) => {
+  // Keep the request contract explicit. In particular, do not use Boolean()
+  // here because Boolean('false') is true in JavaScript.
   const body = z.object({
     isPublished: z.boolean(),
     startsAt: z.string().datetime().optional(),
     endsAt: z.string().datetime().optional()
-  }).refine(
-    value => (value.startsAt === undefined) === (value.endsAt === undefined),
-    { message: 'Provide both the new start and end date/time.' }
-  ).parse(req.body);
+  }).parse(req.body);
 
-  if (body.startsAt && body.endsAt) {
-    if (new Date(body.endsAt).getTime() <= new Date(body.startsAt).getTime()) {
-      return res.status(400).json({
-        error: 'Examination end date/time must be later than start date/time.'
-      });
-    }
+  const hasNewSchedule =
+    body.startsAt !== undefined || body.endsAt !== undefined;
+
+  if (hasNewSchedule && (!body.startsAt || !body.endsAt)) {
+    return res.status(400).json({
+      error: 'Both new start and end date/time are required for republishing.'
+    });
+  }
+
+  if (
+    body.startsAt && body.endsAt &&
+    new Date(body.endsAt).getTime() <= new Date(body.startsAt).getTime()
+  ) {
+    return res.status(400).json({
+      error: 'Examination end time must be after start time.'
+    });
   }
 
   const r = await pool.query(
     `UPDATE examinations
-     SET is_published=$2,
+     SET publication_version = CASE
+           -- A republish with a new schedule is a new attempt window,
+           -- even when the examination is currently published.
+           WHEN $2=TRUE AND (is_published=FALSE OR $3::timestamptz IS NOT NULL)
+             THEN COALESCE(publication_version,1)+1
+           ELSE COALESCE(publication_version,1)
+         END,
          starts_at=COALESCE($3::timestamptz, starts_at),
          ends_at=COALESCE($4::timestamptz, ends_at),
-         publication_version = CASE
-           WHEN $2 = TRUE AND $3::timestamptz IS NOT NULL
-             THEN publication_version + 1
-           ELSE publication_version
-         END
+         is_published=$2
      WHERE id=$1
      RETURNING *`,
-    [req.params.id, body.isPublished, body.startsAt || null, body.endsAt || null]
+    [req.params.id, body.isPublished, body.startsAt ?? null, body.endsAt ?? null]
   );
 
   if (!r.rowCount) {
-    return res.status(404).json({
-      error: 'Examination not found'
-    });
+    return res.status(404).json({ error: 'Examination not found' });
   }
 
-  res.json({
-    message: body.isPublished
-      ? (body.startsAt ? 'Examination republished with the new schedule.' : 'Examination published successfully.')
-      : 'Examination unpublished.',
-    exam: r.rows[0]
-  });
+  res.json(r.rows[0]);
 }));
 
 // =====================================================
@@ -835,104 +653,6 @@ const questionSchema = z.object({
   topic: z.string().optional().default(''),
   marks: z.coerce.number().positive().default(1)
 });
-
-app.get('/api/admin/exams/:id/questions', auth('admin'), asyncRoute(async (req, res) => {
-  const exam = await pool.query(
-    'SELECT id,title FROM examinations WHERE id=$1',
-    [req.params.id]
-  );
-
-  if (!exam.rowCount) {
-    return res.status(404).json({ error: 'Examination not found' });
-  }
-
-  const result = await pool.query(
-    `SELECT
-       q.id,
-       q.prompt,
-       q.options,
-       q.correct_option,
-       q.explanation,
-       q.difficulty,
-       q.topic,
-       eq.question_order,
-       eq.marks
-     FROM examination_questions eq
-     JOIN questions q ON q.id=eq.question_id
-     WHERE eq.examination_id=$1
-     ORDER BY eq.question_order ASC`,
-    [req.params.id]
-  );
-
-  res.json({
-    exam: exam.rows[0],
-    questions: result.rows,
-    totalQuestions: result.rows.length,
-    totalMarks: result.rows.reduce(
-      (total: number, question: any) => total + Number(question.marks || 0),
-      0
-    )
-  });
-}));
-
-app.delete('/api/admin/exams/:examId/questions/:questionId', auth('admin'), asyncRoute(async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    await client.query('BEGIN');
-
-    const exam = await client.query(
-      'SELECT id FROM examinations WHERE id=$1 FOR UPDATE',
-      [req.params.examId]
-    );
-    if (!exam.rowCount) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Examination not found.' });
-    }
-
-    const link = await client.query(
-      `SELECT question_id FROM examination_questions
-       WHERE examination_id=$1 AND question_id=$2 FOR UPDATE`,
-      [req.params.examId, req.params.questionId]
-    );
-    if (!link.rowCount) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Question not found in this examination.' });
-    }
-
-    const attempts = await client.query(
-      'SELECT 1 FROM examination_sessions WHERE examination_id=$1 LIMIT 1',
-      [req.params.examId]
-    );
-    if (attempts.rowCount) {
-      await client.query('ROLLBACK');
-      return res.status(409).json({
-        error: 'This question cannot be deleted because students have already started an attempt for this examination. This protects existing attempts and results.'
-      });
-    }
-
-    await client.query(
-      'DELETE FROM examination_questions WHERE examination_id=$1 AND question_id=$2',
-      [req.params.examId, req.params.questionId]
-    );
-    await client.query(
-      `DELETE FROM questions q
-       WHERE q.id=$1
-         AND NOT EXISTS (
-           SELECT 1 FROM examination_questions eq WHERE eq.question_id=q.id
-         )`,
-      [req.params.questionId]
-    );
-
-    await client.query('COMMIT');
-    res.json({ message: 'Question removed from this examination.' });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}));
 
 app.post('/api/admin/exams/:id/questions', auth('admin'), asyncRoute(async (req, res) => {
   const b = questionSchema.parse(req.body);
@@ -1380,12 +1100,24 @@ app.get('/api/student/exams', auth('student'), asyncRoute(async (req, res) => {
       (SELECT COUNT(*) FROM examination_questions eq
        WHERE eq.examination_id=e.id) question_count,
       ss.id session_id,
-      ss.status session_status
+      ss.status session_status,
+      CASE
+        WHEN ss.status='submitted' AND (COALESCE(ss.submission_reason,'') ILIKE 'Violation:%' OR ss.submission_reason='Violated-AutoSubmitted') THEN 'Violated-AutoSubmitted'
+        WHEN ss.status='submitted' THEN 'Submitted'
+        ELSE NULL
+      END AS session_submission_status,
+      ss.violation_count,
+      CASE
+        WHEN ss.status='submitted' AND (COALESCE(ss.submission_reason,'') ILIKE 'Violation:%' OR ss.submission_reason='Violated-AutoSubmitted') THEN 'Violated-AutoSubmitted'
+        WHEN ss.status='submitted' THEN 'Submitted'
+        WHEN ss.status='in_progress' THEN 'In Progress'
+        ELSE 'Start Exam'
+      END AS student_display_status
      FROM examinations e
      LEFT JOIN examination_sessions ss
        ON ss.examination_id=e.id
       AND ss.student_id=$1
-      AND ss.publication_version=e.publication_version
+      AND ss.publication_version=COALESCE(e.publication_version,1)
      WHERE e.is_published=TRUE
        AND e.course=$2
        AND e.passing_year=$3
@@ -1473,7 +1205,7 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
       `SELECT * FROM examination_sessions
        WHERE examination_id=$1
          AND student_id=$2
-         AND publication_version=$3
+         AND publication_version=COALESCE($3,1)
        FOR UPDATE`,
       [exam.id, req.user!.id, exam.publication_version]
     );
@@ -1481,8 +1213,12 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
     if (existing.rows[0]?.status === 'submitted') {
       await client.query('ROLLBACK');
 
+      const studentStatus = getStudentSubmissionStatus(existing.rows[0].submission_reason);
       return res.status(409).json({
-        error: 'This examination has already been submitted.'
+        error: 'This examination attempt has already been submitted.',
+        submitted: true,
+        studentStatus,
+        submissionStatus: studentStatus
       });
     }
 
@@ -1501,7 +1237,7 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
          (examination_id,student_id,deadline_at,publication_version)
          VALUES($1,$2,$3,$4)
          RETURNING *`,
-        [exam.id, req.user!.id, deadline, exam.publication_version]
+        [exam.id, req.user!.id, deadline, exam.publication_version || 1]
       );
 
       session = created.rows[0];
@@ -1549,6 +1285,16 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncRoute(async (req,
 // =====================================================
 // SUBMISSION CALCULATION
 // =====================================================
+
+// Canonical status stored in examination_sessions.submission_reason.
+// The session lifecycle status remains 'submitted' for both submission types.
+function getStudentSubmissionStatus(reason: unknown): string {
+  return String(reason || '').toLowerCase().startsWith('violation:') ||
+    String(reason || '') === 'Violated-AutoSubmitted'
+    ? 'Violated-AutoSubmitted'
+    : 'Submitted';
+}
+
 
 async function submitSession(
   client: PoolClient,
@@ -1613,6 +1359,7 @@ async function submitSession(
     : 0;
 
   const resultStatus = percentage >= 40 ? 'Pass' : 'Fail';
+  const submissionStatus = getStudentSubmissionStatus(reason);
 
   await client.query(
     `UPDATE examination_sessions
@@ -1620,7 +1367,7 @@ async function submitSession(
          submitted_at=NOW(),
          submission_reason=$2
      WHERE id=$1`,
-    [sessionId, reason]
+    [sessionId, submissionStatus]
   );
 
   const result = await client.query(
@@ -1692,7 +1439,10 @@ app.put('/api/student/sessions/:id/answers', auth('student'), asyncRoute(async (
       await client.query('COMMIT');
 
       return res.status(409).json({
-        error: 'Time expired. Examination submitted.'
+        error: 'Time expired. Examination submitted.',
+        submitted: true,
+        studentStatus: 'Submitted',
+        submissionStatus: 'Submitted'
       });
     }
 
@@ -1802,7 +1552,13 @@ app.post('/api/student/sessions/:id/violations', auth('student'), asyncRoute(asy
 
     res.json({
       violationCount: count,
-      submitted
+      submitted,
+      studentStatus: submitted
+        ? 'Violated-AutoSubmitted'
+        : 'In Progress',
+      submissionStatus: submitted
+        ? 'Violated-AutoSubmitted'
+        : null
     });
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1881,6 +1637,8 @@ app.post('/api/student/sessions/:id/submit', auth('student'), asyncRoute(async (
 
     res.json({
       submitted: true,
+      studentStatus: getStudentSubmissionStatus(reason),
+      submissionStatus: getStudentSubmissionStatus(reason),
       result
     });
   } catch (error) {
@@ -1907,7 +1665,11 @@ app.get('/api/admin/results', auth('admin'), asyncRoute(async (req, res) => {
   const r = await pool.query(
     `SELECT st.name,st.roll_number,st.course,st.passing_year,
       st.section,st.email,e.title exam_title,er.*,
-      ss.started_at,ss.submitted_at,ss.submission_reason,
+      ss.started_at,ss.submitted_at,
+      CASE
+        WHEN COALESCE(ss.submission_reason,'') ILIKE 'Violation:%' OR ss.submission_reason='Violated-AutoSubmitted' THEN 'Violated-AutoSubmitted'
+        ELSE 'Submitted'
+      END AS submission_status,
       ss.violation_count
      FROM examination_results er
      JOIN examination_sessions ss ON ss.id=er.session_id
@@ -1954,7 +1716,10 @@ app.get('/api/admin/results/export', auth('admin'), asyncRoute(async (req, res) 
       ss.started_at AS "Start Time",
       ss.submitted_at AS "Submission Time",
       ss.violation_count AS "Violation Count",
-      ss.submission_reason AS "Submission Reason"
+      CASE
+        WHEN COALESCE(ss.submission_reason,'') ILIKE 'Violation:%' OR ss.submission_reason='Violated-AutoSubmitted' THEN 'Violated-AutoSubmitted'
+        ELSE 'Submitted'
+      END AS "Submission Status"
      FROM examination_results er
      JOIN examination_sessions ss ON ss.id=er.session_id
      JOIN students st ON st.id=ss.student_id
