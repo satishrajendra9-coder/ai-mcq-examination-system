@@ -303,6 +303,70 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
   }
 }));
 // =====================================================
+// ADMIN: REGISTERED STUDENT MANAGEMENT
+// =====================================================
+
+app.get('/api/admin/students', auth('admin'), asyncRoute(async (_req, res) => {
+  const result = await pool.query(
+    `SELECT st.id, st.name, st.roll_number, st.course, st.passing_year,
+            st.section, st.email, st.created_at,
+            (SELECT COUNT(*)::int
+             FROM examination_sessions ss
+             WHERE ss.student_id=st.id) AS attempt_count
+     FROM students st
+     ORDER BY st.created_at DESC NULLS LAST, st.name ASC`
+  );
+
+  res.json(result.rows);
+}));
+
+app.delete('/api/admin/students/:id', auth('admin'), asyncRoute(async (req, res) => {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const student = await client.query(
+      'SELECT id, email FROM students WHERE id=$1 FOR UPDATE',
+      [req.params.id]
+    );
+
+    if (!student.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Student not found.' });
+    }
+
+    const attempts = await client.query(
+      `SELECT COUNT(*)::int AS count
+       FROM examination_sessions
+       WHERE student_id=$1`,
+      [req.params.id]
+    );
+
+    if (Number(attempts.rows[0]?.count || 0) > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'This student cannot be removed because an examination attempt exists for this account. Keeping the account preserves examination attempts and result records.'
+      });
+    }
+
+    await client.query(
+      'DELETE FROM otp_challenges WHERE LOWER(email)=LOWER($1)',
+      [student.rows[0].email]
+    );
+    await client.query('DELETE FROM students WHERE id=$1', [req.params.id]);
+
+    await client.query('COMMIT');
+    res.json({ message: 'Student registration removed successfully.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
+// =====================================================
 // STUDENT OTP AUTHENTICATION
 // =====================================================
 

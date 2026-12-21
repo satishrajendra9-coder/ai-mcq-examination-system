@@ -189,6 +189,8 @@ export default function App() {
 
   const [exams, setExams] = useState<Exam[]>([]);
   const [results, setResults] = useState<any[]>([]);
+  const [registeredStudents, setRegisteredStudents] = useState<any[]>([]);
+  const [studentsLoading, setStudentsLoading] = useState(false);
   const [savedExamQuestions, setSavedExamQuestions] = useState<any[]>([]);
   const [savedQuestionsTotalMarks, setSavedQuestionsTotalMarks] = useState(0);
   const [savedQuestionsLoading, setSavedQuestionsLoading] = useState(false);
@@ -333,6 +335,33 @@ export default function App() {
     setResults(await r.json());
   }
 
+  async function loadRegisteredStudents() {
+    if (!token || !isAdmin) return;
+
+    setStudentsLoading(true);
+    try {
+      const r = await request('/admin/students', token);
+      setRegisteredStudents(await r.json());
+    } finally {
+      setStudentsLoading(false);
+    }
+  }
+
+  async function removeRegisteredStudent(student: any) {
+    const confirmed = window.confirm(
+      `Remove the student registration for ${student.name} (${student.roll_number})?\n\nThis is allowed only when the student has no examination attempts. Student details cannot be removed after an attempt because that would affect examination history and results.`
+    );
+    if (!confirmed) return;
+
+    try {
+      await request(`/admin/students/${student.id}`, token, { method: 'DELETE' });
+      setMessage('Student registration removed successfully.');
+      await loadRegisteredStudents();
+    } catch (e: any) {
+      setMessage(e.message || 'Unable to remove student registration.');
+    }
+  }
+
   useEffect(() => {
     if (token && user) {
       loadExams().catch(e => setMessage(e.message));
@@ -342,6 +371,12 @@ export default function App() {
       }
     }
   }, [token, user?.id]);
+
+  useEffect(() => {
+    if (tab === 'students' && isAdmin) {
+      loadRegisteredStudents().catch(e => setMessage(e.message));
+    }
+  }, [tab, token, user?.id]);
 
   useEffect(() => {
     if (!active?.session?.deadline_at) return;
@@ -1859,7 +1894,7 @@ export default function App() {
 
         <nav>
           {(isAdmin
-            ? ['dashboard', 'exams', 'create', 'questions', 'ai', 'results']
+            ? ['dashboard', 'exams', 'create', 'questions', 'ai', 'students', 'results']
             : ['dashboard', 'exams']
           ).map(x => (
             <button
@@ -2705,6 +2740,74 @@ export default function App() {
                   </article>
                 ))}
               </>
+            )}
+          </section>
+        )}
+
+        {/* REGISTERED STUDENTS */}
+
+        {tab === 'students' && isAdmin && (
+          <section className="panel">
+            <div className="panel-heading">
+              <div>
+                <h2>Registered students</h2>
+                <p className="muted">View student registration details and remove registrations that have no examination attempts.</p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <span className="muted">{registeredStudents.length} students</span>
+                <button className="secondary" onClick={() => loadRegisteredStudents().catch(e => setMessage(e.message))} disabled={studentsLoading}>
+                  {studentsLoading ? 'Refreshing...' : 'Refresh'}
+                </button>
+              </div>
+            </div>
+
+            {studentsLoading ? (
+              <p className="muted">Loading registered students...</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Roll no.</th>
+                      <th>Email</th>
+                      <th>Course</th>
+                      <th>Passing year</th>
+                      <th>Section</th>
+                      <th>Registered on</th>
+                      <th>Attempts</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {registeredStudents.map(student => (
+                      <tr key={student.id}>
+                        <td>{student.name}</td>
+                        <td>{student.roll_number}</td>
+                        <td>{student.email}</td>
+                        <td>{student.course}</td>
+                        <td>{student.passing_year}</td>
+                        <td>{student.section}</td>
+                        <td>{student.created_at ? new Date(student.created_at).toLocaleString() : '—'}</td>
+                        <td>{Number(student.attempt_count || 0)}</td>
+                        <td>
+                          <button
+                            className="danger"
+                            disabled={Number(student.attempt_count || 0) > 0}
+                            title={Number(student.attempt_count || 0) > 0 ? 'Cannot remove a student with examination attempts.' : 'Remove student registration'}
+                            onClick={() => removeRegisteredStudent(student)}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!registeredStudents.length && (
+                  <p className="muted">No registered students found.</p>
+                )}
+              </div>
             )}
           </section>
         )}
