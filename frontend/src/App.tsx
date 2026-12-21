@@ -625,6 +625,48 @@ export default function App() {
     }
   }
 
+  async function deleteExam(exam: Exam) {
+    const confirmed = window.confirm(
+      `Delete the examination "${exam.title}" permanently?\n\nThis will also delete its saved questions, student attempts, answers, proctoring records and results. Student accounts will not be deleted. This action cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    try {
+      await request(`/admin/exams/${exam.id}`, token, { method: 'DELETE' });
+      if (questionForm.examId === exam.id) {
+        setQuestionForm(current => ({ ...current, examId: '' }));
+        setSavedExamQuestions([]);
+        setSavedQuestionsTotalMarks(0);
+      }
+      setMessage('Examination and its linked data deleted.');
+      await loadExams();
+      await loadResults();
+    } catch (e: any) {
+      setMessage(e.message || 'Unable to delete examination.');
+    }
+  }
+
+  async function deleteSavedQuestion(question: any) {
+    if (!questionForm.examId) return;
+    const confirmed = window.confirm(
+      'Delete this question from the selected examination? If students have already started this examination, deletion will be blocked to protect their attempts and results.'
+    );
+    if (!confirmed) return;
+
+    try {
+      await request(
+        `/admin/exams/${questionForm.examId}/questions/${question.id}`,
+        token,
+        { method: 'DELETE' }
+      );
+      setMessage('Question deleted from the examination.');
+      await loadExamQuestions(questionForm.examId);
+      await loadExams();
+    } catch (e: any) {
+      setMessage(e.message || 'Unable to delete question.');
+    }
+  }
+
   async function loadExamQuestions(examId: string) {
     if (!examId || !token || !isAdmin) {
       setSavedExamQuestions([]);
@@ -1924,6 +1966,7 @@ export default function App() {
               isAdmin={isAdmin}
               now={clockNow}
               onPublish={publishExam}
+              onDelete={deleteExam}
               onStart={startExam}
             />
           </>
@@ -1935,6 +1978,7 @@ export default function App() {
             isAdmin={isAdmin}
             now={clockNow}
             onPublish={publishExam}
+            onDelete={deleteExam}
             onStart={startExam}
           />
         )}
@@ -2290,6 +2334,14 @@ export default function App() {
                           {q.topic || 'General'} · {q.difficulty || 'Medium'} · {q.marks} mark(s)
                         </small>
                         {q.explanation && <p className="muted">Explanation: {q.explanation}</p>}
+                        <button
+                          type="button"
+                          className="danger"
+                          style={{ marginTop: 10 }}
+                          onClick={() => deleteSavedQuestion(q)}
+                        >
+                          Delete question
+                        </button>
                       </div>
                     </article>
                   ))}
@@ -2752,12 +2804,14 @@ function ExamList({
   isAdmin,
   now,
   onPublish,
+  onDelete,
   onStart
 }: {
   exams: Exam[];
   isAdmin: boolean;
   now: number;
   onPublish: (id: string, isPublished: boolean, startsAt?: string, endsAt?: string) => void;
+  onDelete: (exam: Exam) => void;
   onStart: (e: Exam) => void;
 }) {
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -2848,6 +2902,13 @@ function ExamList({
                         Publish
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => onDelete(e)}
+                    >
+                      Delete examination
+                    </button>
                   </>
                 ) : e.session_status === 'submitted' ? (
                   <button className="secondary" disabled>
