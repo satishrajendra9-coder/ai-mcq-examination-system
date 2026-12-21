@@ -267,16 +267,50 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
     passingYear: body.passingYear
   });
 
-  try {
-    console.log(`[${requestId}] Starting database INSERT`);
+  const client = await pool.connect();
+  let transactionStarted = false;
 
-    const result = await pool.query(
+  try {
+    console.log(`[${requestId}] Starting registration transaction`);
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    // Serialize registration requests for the same normalized roll number.
+    // This prevents two simultaneous requests from creating duplicate accounts.
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      [`student-roll:${rollNumber}`]
+    );
+
+    const existingStudent = await client.query(
+      `SELECT id
+       FROM students
+       WHERE UPPER(TRIM(roll_number)) = $1
+       LIMIT 1`,
+      [rollNumber]
+    );
+
+    if (existingStudent.rowCount) {
+      await client.query('ROLLBACK');
+      transactionStarted = false;
+
+      return res.status(409).json({
+        error: 'This roll number is already registered. Please contact the administrator if you need to correct your registration details.'
+      });
+    }
+
+    console.log(`[${requestId}] Roll number is available; inserting student`);
+
+    const result = await client.query(
       `INSERT INTO students
        (name,roll_number,course,passing_year,section,email)
        VALUES($1,$2,$3,$4,$5,$6)
        RETURNING id,name,roll_number,course,passing_year,section,email,created_at`,
       [name, rollNumber, body.course, body.passingYear, body.section, email]
     );
+
+    await client.query('COMMIT');
+    transactionStarted = false;
 
     console.log(`[${requestId}] Registration INSERT successful`);
 
@@ -286,6 +320,14 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
       student: result.rows[0]
     });
   } catch (error: any) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error(`[${requestId}] Registration rollback failed`, rollbackError);
+      }
+    }
+
     console.error(`[${requestId}] Registration database error`, {
       message: error.message,
       code: error.code,
@@ -300,6 +342,8 @@ app.post('/api/auth/student/register', asyncRoute(async (req, res) => {
     }
 
     throw error;
+  } finally {
+    client.release();
   }
 }));
 // =====================================================
