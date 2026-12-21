@@ -1944,7 +1944,7 @@ export default function App() {
         id: question.id,
         number: index + 1
       }))
-      .filter(question => answers[question.id] === undefined);
+      .filter((question: { id: string; number: number }) => answers[question.id] === undefined);
     const unansweredCount = unansweredQuestions.length;
 
     return (
