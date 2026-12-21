@@ -374,6 +374,7 @@ export default function App() {
   // Fullscreen warning and restoration states.
   const [fullscreenExited, setFullscreenExited] = useState(false);
   const [restoringFullscreen, setRestoringFullscreen] = useState(false);
+  const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
 
   // Exam setup before the student enters fullscreen.
   const [pendingExam, setPendingExam] = useState<Exam | null>(null);
@@ -1462,6 +1463,7 @@ export default function App() {
 
     setFullscreenExited(false);
     setRestoringFullscreen(false);
+    setShowSubmitConfirm(false);
 
     stopCamera();
 
@@ -2017,6 +2019,95 @@ export default function App() {
           </div>
         )}
 
+        {showSubmitConfirm && !fullscreenExited && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="submit-confirm-title"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 90000,
+              background: 'rgba(0, 0, 0, 0.78)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '20px'
+            }}
+          >
+            <section
+              className="panel"
+              style={{
+                width: '100%',
+                maxWidth: '520px',
+                padding: '2rem',
+                textAlign: 'center'
+              }}
+            >
+              <h2 id="submit-confirm-title">Confirm Examination Submission</h2>
+              <p>Are you sure you want to submit your examination?</p>
+              {unansweredCount > 0 ? (
+                <>
+                  <p className="warning">
+                    You have {unansweredCount} unanswered question(s).
+                  </p>
+                  <p className="tiny">
+                    Unanswered: {unansweredQuestions
+                      .map((question: { id: string; number: number }) => `Q${question.number}`)
+                      .join(', ')}
+                  </p>
+                </>
+              ) : (
+                <p className="notice">You have answered all questions.</p>
+              )}
+              <p className="tiny">
+                Your examination will be submitted only after you select “Yes, Submit”.
+                This confirmation stays inside the exam fullscreen page.
+              </p>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  gap: '0.75rem',
+                  flexWrap: 'wrap',
+                  marginTop: '1.25rem'
+                }}
+              >
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowSubmitConfirm(false)}
+                >
+                  Cancel
+                </button>
+                {unansweredCount > 0 && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => {
+                      setShowSubmitConfirm(false);
+                      setQIndex(unansweredQuestions[0].number - 1);
+                    }}
+                  >
+                    Review unanswered
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={submissionLock.current}
+                  onClick={() => {
+                    setShowSubmitConfirm(false);
+                    void submit();
+                  }}
+                >
+                  Yes, Submit
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+
         <header className="exam-top">
           <div>
             <p className="eyebrow">LIVE EXAMINATION</p>
@@ -2032,34 +2123,7 @@ export default function App() {
             type="button"
             className="danger"
             disabled={fullscreenExited || submissionLock.current}
-            onClick={() => {
-              // Use the browser's native confirmation dialog. This avoids
-              // CSS stacking/overlay issues on the deployed Vercel page.
-              const unanswered = active.questions
-                .map((question: Question, index: number) => ({
-                  id: question.id,
-                  number: index + 1
-                }))
-                .filter((question: { id: string; number: number }) =>
-                  answers[question.id] === undefined
-                );
-
-              const unansweredText = unanswered.length
-                ? `\n\nUnanswered questions: ${unanswered
-                    .map((question: { number: number }) => `Q${question.number}`)
-                    .join(', ')}`
-                : '\n\nAll questions have been answered.';
-
-              const confirmed = window.confirm(
-                `You are about to submit this examination.${unansweredText}\n\nDo you want to submit now?`
-              );
-
-              if (confirmed) {
-                void submit();
-              } else if (unanswered.length > 0) {
-                setQIndex(unanswered[0].number - 1);
-              }
-            }}
+            onClick={() => setShowSubmitConfirm(true)}
           >
             Submit test
           </button>
