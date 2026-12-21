@@ -821,6 +821,27 @@ export default function App() {
     }
   }
 
+  async function deleteExam(exam: Exam) {
+    const confirmed = window.confirm(
+      `Delete the examination "${exam.title}" permanently?\n\nThis will also delete its saved questions, student attempts, answers, proctoring records and results. Student accounts will not be deleted. This action cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    try {
+      await request(`/admin/exams/${exam.id}`, token, { method: 'DELETE' });
+      if (questionForm.examId === exam.id) {
+        setQuestionForm(current => ({ ...current, examId: '' }));
+        setSavedExamQuestions([]);
+        setSavedQuestionsTotalMarks(0);
+      }
+      setMessage('Examination and its linked data deleted.');
+      await loadExams();
+      await loadResults();
+    } catch (e: any) {
+      setMessage(e.message || 'Unable to delete examination.');
+    }
+  }
+
   async function addQuestion(e: React.FormEvent) {
     e.preventDefault();
 
@@ -2425,6 +2446,7 @@ export default function App() {
               isAdmin={isAdmin}
               now={clockNow}
               onPublish={publishExam}
+              onDelete={deleteExam}
               onStart={startExam}
             />
           </>
@@ -2436,6 +2458,7 @@ export default function App() {
             isAdmin={isAdmin}
             now={clockNow}
             onPublish={publishExam}
+            onDelete={deleteExam}
             onStart={startExam}
           />
         )}
@@ -3218,6 +3241,7 @@ function ExamList({
   isAdmin,
   now,
   onPublish,
+  onDelete,
   onStart
 }: {
   exams: Exam[];
@@ -3229,6 +3253,7 @@ function ExamList({
     startsAt?: string,
     endsAt?: string
   ) => void;
+  onDelete: (exam: Exam) => void;
   onStart: (e: Exam) => void;
 }) {
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -3322,6 +3347,13 @@ function ExamList({
                         Publish
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() => onDelete(e)}
+                    >
+                      Delete examination
+                    </button>
                   </>
                 ) : e.session_status === 'submitted' ? (
                   <button className="secondary" disabled>

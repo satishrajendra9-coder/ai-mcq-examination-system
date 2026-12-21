@@ -554,6 +554,84 @@ app.get('/api/admin/exams', auth('admin'), asyncRoute(async (_req, res) => {
   res.json(r.rows);
 }));
 
+app.delete('/api/admin/exams/:id', auth('admin'), asyncRoute(async (req, res) => {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const exam = await client.query(
+      'SELECT id FROM examinations WHERE id=$1 FOR UPDATE',
+      [req.params.id]
+    );
+
+    if (!exam.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Examination not found.' });
+    }
+
+    // Remove all records belonging to this examination's student attempts.
+    await client.query(
+      `DELETE FROM examination_results
+       WHERE session_id IN (
+         SELECT id FROM examination_sessions WHERE examination_id=$1
+       )`,
+      [req.params.id]
+    );
+    await client.query(
+      `DELETE FROM student_answers
+       WHERE session_id IN (
+         SELECT id FROM examination_sessions WHERE examination_id=$1
+       )`,
+      [req.params.id]
+    );
+    await client.query(
+      `DELETE FROM proctoring_evidence
+       WHERE session_id IN (
+         SELECT id FROM examination_sessions WHERE examination_id=$1
+       )`,
+      [req.params.id]
+    );
+    await client.query(
+      `DELETE FROM proctoring_violations
+       WHERE session_id IN (
+         SELECT id FROM examination_sessions WHERE examination_id=$1
+       )`,
+      [req.params.id]
+    );
+    await client.query(
+      'DELETE FROM examination_sessions WHERE examination_id=$1',
+      [req.params.id]
+    );
+
+    // Delete only questions belonging to this exam and not shared with another exam.
+    await client.query(
+      `DELETE FROM questions q
+       WHERE q.id IN (
+         SELECT question_id FROM examination_questions WHERE examination_id=$1
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM examination_questions eq
+         WHERE eq.question_id=q.id AND eq.examination_id<>$1
+       )`,
+      [req.params.id]
+    );
+    await client.query(
+      'DELETE FROM examination_questions WHERE examination_id=$1',
+      [req.params.id]
+    );
+    await client.query('DELETE FROM examinations WHERE id=$1', [req.params.id]);
+
+    await client.query('COMMIT');
+    res.json({ message: 'Examination and its linked attempts, results and questions were deleted.' });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
 app.post('/api/admin/exams', auth('admin'), asyncRoute(async (req, res) => {
   const b = examSchema.parse(req.body);
 
