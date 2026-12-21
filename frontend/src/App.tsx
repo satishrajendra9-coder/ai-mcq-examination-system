@@ -831,8 +831,6 @@ export default function App() {
       await request(`/admin/exams/${exam.id}`, token, { method: 'DELETE' });
       if (questionForm.examId === exam.id) {
         setQuestionForm(current => ({ ...current, examId: '' }));
-        setSavedExamQuestions([]);
-        setSavedQuestionsTotalMarks(0);
       }
       setMessage('Examination and its linked data deleted.');
       await loadExams();
