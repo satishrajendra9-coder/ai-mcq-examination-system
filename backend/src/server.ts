@@ -554,6 +554,38 @@ app.get('/api/admin/exams', auth('admin'), asyncRoute(async (_req, res) => {
   res.json(r.rows);
 }));
 
+// Return the questions linked to one examination for the admin Questions tab.
+app.get('/api/admin/exams/:id/questions', auth('admin'), asyncRoute(async (req, res) => {
+  const exam = await pool.query(
+    'SELECT id FROM examinations WHERE id=$1',
+    [req.params.id]
+  );
+
+  if (!exam.rowCount) {
+    return res.status(404).json({ error: 'Examination not found.' });
+  }
+
+  const result = await pool.query(
+    `SELECT
+       q.id,
+       q.prompt,
+       q.options,
+       q.correct_option,
+       q.explanation,
+       q.difficulty,
+       q.topic,
+       eq.question_order,
+       eq.marks
+     FROM examination_questions eq
+     INNER JOIN questions q ON q.id=eq.question_id
+     WHERE eq.examination_id=$1
+     ORDER BY eq.question_order ASC`,
+    [req.params.id]
+  );
+
+  res.json(result.rows);
+}));
+
 app.delete('/api/admin/exams/:id', auth('admin'), asyncRoute(async (req, res) => {
   const client = await pool.connect();
 

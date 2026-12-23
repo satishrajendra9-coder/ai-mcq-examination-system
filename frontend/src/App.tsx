@@ -58,6 +58,18 @@ type Question = {
   marks: number;
 };
 
+type SavedExamQuestion = {
+  id: string;
+  prompt: string;
+  options: string[];
+  correct_option: number;
+  explanation: string;
+  difficulty: 'Easy' | 'Medium' | 'Hard';
+  topic: string;
+  question_order: number;
+  marks: number;
+};
+
 type GeneratedQuestion = {
   prompt: string;
   options: string[];
@@ -413,6 +425,9 @@ export default function App() {
     isPublished: false
   });
 
+  const [savedExamQuestions, setSavedExamQuestions] = useState<SavedExamQuestion[]>([]);
+  const [savedQuestionsLoading, setSavedQuestionsLoading] = useState(false);
+
   const [questionForm, setQuestionForm] = useState({
     examId: '',
     prompt: '',
@@ -508,6 +523,24 @@ export default function App() {
     setExams(await r.json());
   }
 
+  async function loadSavedExamQuestions(examId: string) {
+    if (!token || !examId) {
+      setSavedExamQuestions([]);
+      return;
+    }
+
+    setSavedQuestionsLoading(true);
+    try {
+      const r = await request(`/admin/exams/${examId}/questions`, token);
+      setSavedExamQuestions(await r.json());
+    } catch (e: any) {
+      setSavedExamQuestions([]);
+      setMessage(e.message || 'Unable to load saved questions.');
+    } finally {
+      setSavedQuestionsLoading(false);
+    }
+  }
+
   async function loadResults() {
     if (!token || !isAdmin) return;
 
@@ -524,6 +557,14 @@ export default function App() {
       }
     }
   }, [token, user?.id]);
+
+  useEffect(() => {
+    if (isAdmin && questionForm.examId) {
+      loadSavedExamQuestions(questionForm.examId);
+    } else {
+      setSavedExamQuestions([]);
+    }
+  }, [questionForm.examId, token, isAdmin]);
 
   // Examination countdown.
   useEffect(() => {
@@ -831,6 +872,7 @@ export default function App() {
       await request(`/admin/exams/${exam.id}`, token, { method: 'DELETE' });
       if (questionForm.examId === exam.id) {
         setQuestionForm(current => ({ ...current, examId: '' }));
+        setSavedExamQuestions([]);
       }
       setMessage('Examination and its linked data deleted.');
       await loadExams();
@@ -857,6 +899,8 @@ export default function App() {
       );
 
       setMessage('Question added.');
+      await loadSavedExamQuestions(questionForm.examId);
+      await loadExams();
 
     } catch (e: any) {
       setMessage(e.message);
@@ -1010,6 +1054,7 @@ export default function App() {
       });
 
       setMessage(`Question ${index + 1} added to examination.`);
+      await loadSavedExamQuestions(examId);
       await loadExams();
 
     } catch (e: any) {
@@ -1052,6 +1097,7 @@ export default function App() {
       }
 
       setMessage(`${added} questions successfully added to the examination.`);
+      await loadSavedExamQuestions(examId);
       await loadExams();
 
     } catch (e: any) {
@@ -2767,6 +2813,60 @@ export default function App() {
                 Add question
               </button>
             </form>
+
+            <div className="panel-heading" style={{ marginTop: '2rem' }}>
+              <div>
+                <h2>Saved examination questions</h2>
+                <p className="muted">
+                  {questionForm.examId
+                    ? `${savedExamQuestions.length} question(s) saved · Total marks: ${savedExamQuestions.reduce((sum, q) => sum + Number(q.marks || 0), 0)}`
+                    : 'Select an examination to view its saved questions.'}
+                </p>
+              </div>
+              {questionForm.examId && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => loadSavedExamQuestions(questionForm.examId)}
+                  disabled={savedQuestionsLoading}
+                >
+                  {savedQuestionsLoading ? 'Loading...' : 'Refresh questions'}
+                </button>
+              )}
+            </div>
+
+            {questionForm.examId && (
+              savedQuestionsLoading ? (
+                <p className="muted">Loading saved questions...</p>
+              ) : savedExamQuestions.length === 0 ? (
+                <p className="muted">No questions have been added to this examination yet.</p>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Question</th>
+                        <th>Correct answer</th>
+                        <th>Difficulty</th>
+                        <th>Marks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {savedExamQuestions.map((q, index) => (
+                        <tr key={q.id}>
+                          <td>{q.question_order || index + 1}</td>
+                          <td><QuestionPrompt text={q.prompt} /></td>
+                          <td>{q.options?.[q.correct_option] ?? '—'}</td>
+                          <td>{q.difficulty || '—'}</td>
+                          <td>{q.marks}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            )}
           </section>
         )}
 
