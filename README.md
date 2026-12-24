@@ -1,97 +1,248 @@
-# AI-Powered MCQ Examination System
+# AI MCQ Examination System
 
-A full-stack starter project for scheduled MCQ examinations with email OTP login, AI-assisted question generation, webcam proctoring, full-screen monitoring, server-authoritative timing, auto-submission, results, and CSV/XLSX export.
+A web-based examination platform for creating and conducting
+multiple-choice (MCQ) examinations. It includes an administrator
+dashboard, AI-assisted question generation, student OTP verification,
+timed examinations, proctoring controls, and result reporting.
 
-## Stack
-- Frontend: React, TypeScript, Vite
-- Backend: Node.js, Express, TypeScript
-- Database: PostgreSQL
-- Authentication: email OTP + JWT; bcrypt admin passwords
-- AI: OpenAI-compatible Chat Completions API
-- Proctoring: browser webcam, periodic evidence snapshots, full-screen exit and camera-stop events
+## Main capabilities
 
-## Important proctoring limitations
-A browser app cannot reliably detect every operating-system app switch, external device, remote assistance, or all forms of cheating. Webcam snapshots and browser events are evidence signals, not proof of misconduct. Face-count / gaze analysis is not enabled by default in this starter. Obtain informed consent, publish retention rules, restrict evidence access, and test false-positive behavior before using this for high-stakes exams. A managed kiosk browser or dedicated secure-exam client is needed for stronger lockdown.
+### Administrator
 
-## Requirements
-- Node.js 20+
-- PostgreSQL 14+
-- SMTP account (optional in development; OTP is printed to backend console if SMTP is not configured)
-- OpenAI-compatible API key (optional; manual question creation still works)
+-   Admin login with email and password.
+-   Create and manage examinations.
+-   Configure course, passing year, section, schedule, duration, and
+    proctoring settings.
+-   Add questions manually and associate them with an examination.
+-   Generate MCQ questions using an AI provider.
+-   Review saved questions associated with an examination.
+-   View examination results and export results.
 
-## Setup
+### Student
 
-### 1. Database
-Create a database:
-```sql
-CREATE DATABASE ai_mcq_exam;
+-   Register using student details and email verification.
+-   Request and verify an email OTP before login/examination access.
+-   View examinations for which the student is eligible.
+-   Start and complete timed examinations.
+-   Answer MCQs and submit the examination.
+-   Receive automatic submission when the configured examination rules
+    require it.
+
+### Proctoring
+
+Depending on the examination configuration, the application uses browser
+fullscreen and camera-based proctoring features. Camera access requires
+the student's permission and a supported device/browser. Browser-based
+proctoring cannot guarantee detection of every form of misconduct.
+
+## Technology stack
+
+-   **Frontend:** React, TypeScript, Vite
+-   **Backend:** Node.js, Express, TypeScript
+-   **Database:** PostgreSQL
+-   **Authentication:** JSON Web Tokens (JWT), bcrypt password hashing
+-   **Email:** SMTP via Nodemailer for OTP delivery
+-   **AI question generation:** OpenAI-compatible API
+-   **Excel export:** `xlsx`
+
+## Project structure
+
+``` text
+ai-mcq-examination-system/
+├── frontend/
+│   └── src/
+│       └── App.tsx
+└── backend/
+    └── src/
+        └── server.ts
 ```
-Run `database/schema.sql` against it:
-```bash
-psql -U postgres -d ai_mcq_exam -f database/schema.sql
+
+Other configuration, dependency, and database files may be present in
+the repository.
+
+## Prerequisites
+
+Install the following before running the application:
+
+-   Node.js (LTS recommended)
+-   npm
+-   PostgreSQL
+-   Git
+
+You will also need SMTP credentials for student OTP emails and an API
+key for AI question generation.
+
+## Configuration
+
+Create a `.env` file in the **backend** directory. Use the following
+template and replace the example values with your own:
+
+``` env
+PORT=4000
+DATABASE_URL=postgresql://DB_USER:DB_PASSWORD@localhost:5432/invigil
+
+JWT_SECRET=REPLACE_WITH_A_LONG_RANDOM_SECRET
+OTP_SECRET=REPLACE_WITH_ANOTHER_LONG_RANDOM_SECRET
+
+FRONTEND_ORIGIN=http://localhost:5173
+
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=your-email@example.com
+SMTP_PASS=your-smtp-app-password
+SMTP_FROM=AI MCQ Examination System <your-email@example.com>
+
+LLM_API_KEY=YOUR_AI_PROVIDER_API_KEY
+LLM_BASE_URL=YOUR_OPENAI_COMPATIBLE_API_BASE_URL
+LLM_MODEL=YOUR_SUPPORTED_MODEL
 ```
 
-### 2. Backend
-```bash
+Notes:
+
+-   `DATABASE_URL` must point to your PostgreSQL database.
+-   Use strong, unique secrets for `JWT_SECRET` and `OTP_SECRET`.
+-   Configure all required SMTP values to enable OTP email delivery.
+-   Configure `LLM_API_KEY` and the provider settings to enable AI
+    question generation.
+-   `LLM_BASE_URL` and `LLM_MODEL` depend on the AI provider you use.
+-   Do not commit `.env` files or real credentials to GitHub.
+-   The backend source has development defaults for some settings;
+    configure secure values before deployment.
+
+For the frontend, the API base URL can be set with a Vite environment
+variable:
+
+``` env
+VITE_API_URL=http://localhost:4000/api
+```
+
+Place this in the frontend's environment file (for example,
+`frontend/.env.local`). For deployment, set it to the deployed backend
+API URL.
+
+## Database
+
+Create a PostgreSQL database (the project has been configured to use a
+database named `invigil` in the local development setup).
+
+The backend expects the application's database tables and relationships
+to exist. Apply the database schema/migration SQL supplied with your
+project before starting the application. Do not point the application at
+a production database until the schema and a backup/recovery plan have
+been verified.
+
+## Run locally
+
+Open two terminals from the repository root.
+
+### 1. Start the backend
+
+``` powershell
 cd backend
-cp .env.example .env
-# Edit DATABASE_URL, JWT_SECRET, SMTP and AI settings
 npm install
-npm run create-admin -- --email admin@example.com --password ChangeMe123! --name "System Admin"
 npm run dev
 ```
-Backend runs on `http://localhost:4000`.
 
-### 3. Frontend
-In another terminal:
-```bash
+The backend defaults to port `4000`. Its health endpoint is:
+
+``` text
+http://localhost:4000/api/health
+```
+
+### 2. Start the frontend
+
+``` powershell
 cd frontend
-cp .env.example .env
 npm install
 npm run dev
 ```
-Open `http://localhost:5173`.
 
-## First login
-Use the admin email/password created by `npm run create-admin`. Student login is OTP-based: enter name, roll number, course, passing year, section, and email. For real deployments, validate student records against an institutional roster rather than allowing open self-registration.
+Vite commonly serves the frontend at:
 
-## Core workflow
-1. Admin creates an exam, schedule, duration, eligibility filters and proctoring policy.
-2. Admin creates questions manually or uses the AI question generator, reviews them, and attaches them to an exam.
-3. Student requests OTP and verifies it.
-4. Student selects an available exam, grants camera permission, reads instructions, enters full screen, and starts.
-5. Answers autosave to the backend. The backend enforces the deadline.
-6. Full-screen exit / camera stream stop can be configured to auto-submit. Backend time expiry also auto-submits.
-7. Admin reviews results and exports CSV or XLSX.
+``` text
+http://localhost:5173
+```
 
-## Production checklist
-- Use HTTPS; camera access requires a secure context (localhost is allowed for development).
-- Set strong random JWT and OTP secrets.
-- Configure SMTP and an institutional student roster / eligibility policy.
-- Restrict CORS to the real frontend domain.
-- Add backups, monitoring, rate limiting at the edge, and database migrations.
-- Store evidence in private object storage in production; this starter stores evidence metadata and base64 snapshots in PostgreSQL for demonstration only.
-- Add consent, privacy notice, retention/deletion workflow, accessibility review, and security testing.
-- Do not rely on client-side proctoring events as the sole basis for disciplinary action.
+If a `dev` script is not defined in a package's `package.json`, check
+the available scripts with:
 
-## API overview
-- `POST /api/auth/admin/login`
-- `POST /api/auth/student/request-otp`
-- `POST /api/auth/student/verify-otp`
-- `GET /api/admin/exams`
-- `POST /api/admin/exams`
-- `POST /api/admin/exams/:id/questions`
-- `POST /api/admin/ai/generate`
-- `GET /api/student/exams`
-- `POST /api/student/exams/:id/start`
-- `PUT /api/student/sessions/:id/answers`
-- `POST /api/student/sessions/:id/violations`
-- `POST /api/student/sessions/:id/evidence`
-- `POST /api/student/sessions/:id/submit`
-- `GET /api/admin/results`
-- `GET /api/admin/results/export?examId=<uuid>&format=csv|xlsx`
+``` powershell
+npm run
+```
 
-See `backend/src/server.ts` for request schemas and implementation.
+## Admin account
 
-## Current scope
-This is a runnable baseline, not a certified secure-exam product. It includes the end-to-end core workflow and extension points. Validate it in a staging environment before conducting a real examination.
+Admin accounts are stored in the PostgreSQL `admins` table. Passwords
+must be stored as bcrypt hashes; never insert a plain-text password.
+
+To generate a bcrypt hash using the backend's installed `bcryptjs`
+package:
+
+``` powershell
+node -e "const bcrypt=require('bcryptjs'); bcrypt.hash('CHOOSE_A_STRONG_PASSWORD', 10).then(console.log)"
+```
+
+Use the generated hash when creating an admin record. Keep admin
+credentials private and use a unique password.
+
+## Important API routes
+
+The backend exposes routes under `/api`. Examples include:
+
+  ---------------------------------------------------------------------------
+  Purpose                             Route
+  ----------------------------------- ---------------------------------------
+  Health check                        `GET /api/health`
+
+  Admin login                         `POST /api/auth/admin/login`
+
+  List admin examinations             `GET /api/admin/exams`
+
+  Get questions for an examination    `GET /api/admin/exams/:id/questions`
+
+  Create an examination               `POST /api/admin/exams`
+
+  Add a question to an examination    `POST /api/admin/exams/:id/questions`
+
+  Generate AI questions               `POST /api/admin/ai/generate`
+
+  View admin results                  `GET /api/admin/results`
+
+  Export results                      `GET /api/admin/results/export`
+  ---------------------------------------------------------------------------
+
+Admin-only routes require a valid admin authentication token.
+
+## Deployment notes
+
+-   Deploy the frontend and backend as separate services if that matches
+    your hosting setup.
+-   Set all environment variables in the hosting provider's dashboard.
+-   Set `FRONTEND_ORIGIN` to the deployed frontend origin.
+-   Set `VITE_API_URL` to the deployed backend API base URL, including
+    `/api`.
+-   Use a managed PostgreSQL database and apply the correct schema
+    before deployment.
+-   Use HTTPS in production.
+-   Never expose database credentials, SMTP passwords, JWT secrets, OTP
+    secrets, or AI API keys in frontend code or public repositories.
+-   Test student OTP delivery, admin login, question loading,
+    examination submission, proctoring permissions, and result export
+    after deployment.
+
+## Security and operational notes
+
+-   Keep `.env` files out of version control.
+-   Use bcrypt hashes for admin passwords.
+-   Use strong production secrets; do not rely on development fallback
+    values.
+-   Restrict database access and take regular backups.
+-   Test changes in a non-production environment before deploying them
+    to a live examination system.
+-   Camera and fullscreen behavior depend on browser permissions, device
+    support, and browser security restrictions.
+
+## License
+
+Add the license and ownership information applicable to your institution
+or project before making this repository public.
